@@ -1,108 +1,88 @@
 #pragma once
+#include <Arduino.h>
 #include <Audio.h>
+#include "config.h"
 #include "instruments.h"
-#include "sensors.h"
-
-constexpr int MAX_VOICES = 12;
 
 class SoundEngine
 {
 public:
     SoundEngine();
 
-    void begin();
-    void processSnapshot(const SensorSnapshot &snap);
+    void begin(const InstrumentPreset &preset);
+    void applyPreset(const InstrumentPreset &preset);
+    void process(const MusicFrame &frame, uint32_t nowMs);
 
-    void setTemperature(float tempC);
-    void setMasterVolume(float v);
-    void setReverb(float roomSize, float damping);
-    void setFilter(float cutoff, float resonance);
-
-    // Diagnostic: play a tone on speaker 1 (which=0), 2 (which=1), or both (2)
-    // Call once in setup() before engine.begin() for a pure-tone test.
-    void testSpeakers(uint8_t which, float freq = 440.0f, float amp = 0.3f);
+    void setMasterVolume(float vol);
+    void playSpeakerTest(); // Plays left chime then right chime to verify both MAX98357A amps
 
 private:
-    // ----- Voices -----
-    AudioSynthWaveform voices_[MAX_VOICES];
-    AudioEffectEnvelope envelopes_[MAX_VOICES];
+    // --- AudioStream objects (MUST be declared before AudioConnections!) ---
+    AudioSynthWaveform rainOsc_[Config::NUM_PIEZOS];
+    AudioEffectEnvelope rainEnv_[Config::NUM_PIEZOS];
 
-    // ----- Bass (from original sound.cpp) -----
+    AudioSynthWaveform padOsc_[3];
     AudioSynthWaveform bassOsc_;
     AudioEffectEnvelope bassEnv_;
-    AudioConnection patchBassOscToEnv_;
-    AudioConnection patchBassEnvToLeft_;
-    AudioConnection patchBassEnvToRight_;
 
-    float bassTempC_ = 20.0f;
-    uint32_t lastBassMs_ = 0;
-    uint32_t bassInterval_ = 4000;
+    AudioMixer4 rainMixL_; // Sectors 0..3
+    AudioMixer4 rainMixR_; // Sectors 4..7
+    AudioMixer4 padMix_;   // 3-voice ambient chord + bass
 
-    void updateBass();
-    float bassFrequencyFor(float tempC);
-    void triggerBass();
+    AudioMixer4 busL_; // Left main bus (rainL + crossfeed + pad/bass)
+    AudioMixer4 busR_; // Right main bus (rainR + crossfeed + pad/bass)
 
-    // ----- Routing mixers -----
-    AudioMixer4 mixerA_;     // left primary
-    AudioMixer4 mixerB_;     // right primary
-    AudioMixer4 padMixer_;   // centered ambient
-    AudioMixer4 leftMixer_;  // final left bus
-    AudioMixer4 rightMixer_; // final right bus
+    AudioFilterBiquad masterLpfL_;
+    AudioFilterBiquad masterLpfR_;
 
-    // ----- Per-speaker post processing -----
-    AudioFilterBiquad filterL_, filterR_;
-    AudioEffectFreeverb reverbL_, reverbR_;
-    AudioMixer4 finalL_, finalR_;
+    AudioEffectFreeverb reverbL_;
+    AudioEffectFreeverb reverbR_;
 
-    // ----- Outputs -----
-    AudioOutputI2S out1_;  // speaker 1 (pins 7, 20, 21)
-    AudioOutputI2S2 out2_; // speaker 2 (pins 2, 3, 4)
+    AudioMixer4 outMixL_; // Dry + wet -> Speaker 1
+    AudioMixer4 outMixR_; // Dry + wet -> Speaker 2
 
-    // ----- Custom waveform -----
-    int16_t customWaveform_[256];
+    AudioOutputI2S out1_;  // Speaker 1: pins 7 (DIN), 20 (LRC), 21 (BCLK)
+    AudioOutputI2S2 out2_; // Speaker 2: pins 2 (DIN), 3 (LRC), 4 (BCLK)
 
-    // ----- Continuous-instrument smoothed state -----
-    struct ContinuousState
-    {
-        float smoothedAmp = 0.0f;
-        float smoothedFreq = 440.0f;
-    } contState_[MAX_VOICES];
+    // --- Static AudioConnections ---
+    AudioConnection c_rOscEnv_[Config::NUM_PIEZOS];
+    AudioConnection c_rEnvMix_[Config::NUM_PIEZOS];
 
-    // ----- Helpers -----
-    void generateWaveform();
-    void configureEnvelope(uint8_t v, const InstrumentConfig &cfg);
-    void initOscillator(uint8_t v, const InstrumentConfig &cfg);
-    void routeVoice(uint8_t v, const InstrumentConfig &cfg);
-    AudioMixer4 &mixerById(MixerId m);
+    AudioConnection c_pad0_, c_pad1_, c_pad2_, c_bassOscEnv_, c_bassToPad_;
 
-    static float sensorValue(const SensorSnapshot &s, SensorSource src);
-    static bool sensorTriggered(const SensorSnapshot &s, SensorSource src);
-    static float logLerp(float lo, float hi, float t);
+    AudioConnection c_mixLToBusL_, c_mixRToBusR_;
+    AudioConnection c_mixLToBusR_, c_mixRToBusL_; // Stereo crossfeed for natural umbrella wrap
+    AudioConnection c_padToBusL_, c_padToBusR_;
 
-    // ----- Static connection list (mirrors original sound.cpp) -----
-    // ----- Static connection list (mirrors original sound.cpp) -----
-    // NEW: piezo osc → env (must be declared AFTER voices_/envelopes_)
-    AudioConnection p0_o2e_, p1_o2e_, p2_o2e_;
-    AudioConnection p3_o2e_, p4_o2e_, p5_o2e_;
-    // REWIRED: piezo env → mixer (was osc → mixer - BUG)
-    AudioConnection c_v0_, c_v1_, c_v2_, c_v3_, c_v4_, c_v5_;
-    // Pads stay direct (osc → padMixer)
-    AudioConnection c_v6_, c_v7_, c_v8_;
-    // Piezo primary mixers → spatial
-    AudioConnection c_AtoL_, c_BtoR_;
-    // Pad mixer → both spatial
-    AudioConnection c_padToL_, c_padToR_;
-    // Spatial → filter
-    AudioConnection c_LtoF_, c_RtoF_;
-    // Filter → reverb
-    AudioConnection c_FtoRevL_, c_RtoRevR_;
-    // Spatial → final dry, reverb → final wet
-    AudioConnection c_LtoFinal_, c_RevLtoFinal_;
-    AudioConnection c_RtoFinal_, c_RevRtoFinal_;
-    // Final → outputs
-    AudioConnection c_finalLtoOut1a_, c_finalLtoOut1b_;
-    AudioConnection c_finalRtoOut2a_, c_finalRtoOut2b_;
+    AudioConnection c_busLToLpf_, c_busRToLpf_;
+    AudioConnection c_lpfLToRev_, c_lpfRToRev_;
+    AudioConnection c_lpfLToOut_, c_revLToOut_;
+    AudioConnection c_lpfRToOut_, c_revRToOut_;
 
-    // Test tone oscillator (for testSpeakers)
-    AudioSynthWaveform testOsc_;
+    AudioConnection c_outL0_, c_outL1_;
+    AudioConnection c_outR0_, c_outR1_;
+
+    // --- DSP State ---
+    int16_t rhodesTable_[256];
+    InstrumentPreset activePreset_{};
+    float masterVol_ = Config::DEFAULT_MASTER_VOLUME;
+
+    // Time-based smoothed continuous parameters (independent of loop() speed)
+    uint32_t lastSmoothMs_ = 0;
+    float curCutoffHz_ = 1600.0f;
+    float curReverbRoom_ = 0.70f;
+    float curReverbWet_ = 0.30f;
+    float curPadLevel_ = 0.25f;
+    float curPadFreq_[3] = {174.61f, 220.00f, 329.63f};
+    float appliedCutoffHz_ = -1.0f;
+    float appliedReverbRoom_ = -1.0f;
+    float appliedPadLevel_ = -1.0f;
+
+    // Per-voice pitch sweep state
+    float baseVoiceFreq_[Config::NUM_PIEZOS] = {};
+    uint32_t voiceTrigMs_[Config::NUM_PIEZOS] = {};
+    bool voiceSweepActive_[Config::NUM_PIEZOS] = {};
+
+    void buildRhodesWavetable();
+    void updateOutputMix();
 };

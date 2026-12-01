@@ -1,447 +1,268 @@
 #include "sound_engine.h"
 #include <math.h>
 
-namespace
-{
-    constexpr float VOICE_GAIN = 0.15f; // was 0.18
-    constexpr float PAD_GAIN = 0.18f;   // was 0.55 - pads were shouting over piezos
-    constexpr float BASS_GAIN = 0.10f;
-    constexpr float DRY_GAIN = 0.75f;
-    constexpr float WET_GAIN = 0.25f;
-    constexpr float MASTER_VOLUME = 0.60f;   // was 0.85
-    constexpr float FILTER_CUTOFF = 2000.0f; // was 3500 - softer highs
-    constexpr float FILTER_Q = 0.707f;
-    constexpr float REVERB_ROOM = 0.70f;
-    constexpr float REVERB_DAMP = 0.55f;
-
-    // Bass params from original
-    constexpr float BASS_AMPLITUDE = 0.50f;
-    constexpr float BASS_ATTACK_MS = 90.0f;
-    constexpr float BASS_HOLD_MS = 30.0f;
-    constexpr float BASS_DECAY_MS = 1000.0f;
-    constexpr float BASS_RELEASE_MS = 300.0f;
-    constexpr float BASS_RELEASE_NOTEON = 30.0f;
-    constexpr unsigned long BASS_MIN_INTERVAL = 2800;
-    constexpr unsigned long BASS_MAX_INTERVAL = 6000;
-}
-
-// =====================================================================
-// Constructor: initialize static AudioConnections here
-// =====================================================================
-
 SoundEngine::SoundEngine()
-    : patchBassOscToEnv_(bassOsc_, bassEnv_),
-      patchBassEnvToLeft_(bassEnv_, 0, leftMixer_, 3),
-      patchBassEnvToRight_(bassEnv_, 0, rightMixer_, 3),
+    : c_rOscEnv_{
+          AudioConnection(rainOsc_[0], 0, rainEnv_[0], 0),
+          AudioConnection(rainOsc_[1], 0, rainEnv_[1], 0),
+          AudioConnection(rainOsc_[2], 0, rainEnv_[2], 0),
+          AudioConnection(rainOsc_[3], 0, rainEnv_[3], 0),
+          AudioConnection(rainOsc_[4], 0, rainEnv_[4], 0),
+          AudioConnection(rainOsc_[5], 0, rainEnv_[5], 0),
+          AudioConnection(rainOsc_[6], 0, rainEnv_[6], 0),
+          AudioConnection(rainOsc_[7], 0, rainEnv_[7], 0)},
+      c_rEnvMix_{
+          AudioConnection(rainEnv_[0], 0, rainMixL_, 0),
+          AudioConnection(rainEnv_[1], 0, rainMixL_, 1),
+          AudioConnection(rainEnv_[2], 0, rainMixL_, 2),
+          AudioConnection(rainEnv_[3], 0, rainMixL_, 3),
+          AudioConnection(rainEnv_[4], 0, rainMixR_, 0),
+          AudioConnection(rainEnv_[5], 0, rainMixR_, 1),
+          AudioConnection(rainEnv_[6], 0, rainMixR_, 2),
+          AudioConnection(rainEnv_[7], 0, rainMixR_, 3)},
+      c_pad0_(padOsc_[0], 0, padMix_, 0),
+      c_pad1_(padOsc_[1], 0, padMix_, 1),
+      c_pad2_(padOsc_[2], 0, padMix_, 2),
+      c_bassOscEnv_(bassOsc_, 0, bassEnv_, 0),
+      c_bassToPad_(bassEnv_, 0, padMix_, 3),
 
-      // NEW: piezo oscillator → envelope
-      p0_o2e_(voices_[0], 0, envelopes_[0], 0),
-      p1_o2e_(voices_[1], 0, envelopes_[1], 0),
-      p2_o2e_(voices_[2], 0, envelopes_[2], 0),
-      p3_o2e_(voices_[3], 0, envelopes_[3], 0),
-      p4_o2e_(voices_[4], 0, envelopes_[4], 0),
-      p5_o2e_(voices_[5], 0, envelopes_[5], 0),
+      c_mixLToBusL_(rainMixL_, 0, busL_, 0),
+      c_mixRToBusR_(rainMixR_, 0, busR_, 0),
+      c_mixLToBusR_(rainMixL_, 0, busR_, 1),
+      c_mixRToBusL_(rainMixR_, 0, busL_, 1),
+      c_padToBusL_(padMix_, 0, busL_, 2),
+      c_padToBusR_(padMix_, 0, busR_, 2),
 
-      // REWIRED: envelope → mixer (this was the bug)
-      c_v0_(envelopes_[0], 0, mixerA_, 0),
-      c_v1_(envelopes_[1], 0, mixerA_, 1),
-      c_v2_(envelopes_[2], 0, mixerA_, 2),
-      c_v3_(envelopes_[3], 0, mixerB_, 0),
-      c_v4_(envelopes_[4], 0, mixerB_, 1),
-      c_v5_(envelopes_[5], 0, mixerB_, 2),
+      c_busLToLpf_(busL_, 0, masterLpfL_, 0),
+      c_busRToLpf_(busR_, 0, masterLpfR_, 0),
+      c_lpfLToRev_(masterLpfL_, 0, reverbL_, 0),
+      c_lpfRToRev_(masterLpfR_, 0, reverbR_, 0),
 
-      // Pads stay direct to padMixer
-      c_v6_(voices_[6], 0, padMixer_, 0),
-      c_v7_(voices_[7], 0, padMixer_, 1),
-      c_v8_(voices_[8], 0, padMixer_, 2),
+      c_lpfLToOut_(masterLpfL_, 0, outMixL_, 0),
+      c_revLToOut_(reverbL_, 0, outMixL_, 1),
+      c_lpfRToOut_(masterLpfR_, 0, outMixR_, 0),
+      c_revRToOut_(reverbR_, 0, outMixR_, 1),
 
-      // ... rest of the constructor unchanged ...
-      // Routing mixers → spatial (original patch17, patch18)
-      c_AtoL_(mixerA_, 0, leftMixer_, 0),
-      c_BtoR_(mixerB_, 0, rightMixer_, 0),
-
-      // Pad mixer → both spatial buses
-      c_padToL_(padMixer_, 0, leftMixer_, 2),
-      c_padToR_(padMixer_, 0, rightMixer_, 2),
-
-      // Spatial → filters (original patch23, patch25)
-      c_LtoF_(leftMixer_, 0, filterL_, 0),
-      c_RtoF_(rightMixer_, 0, filterR_, 0),
-
-      // Filters → reverbs (original patch24, patch26)
-      c_FtoRevL_(filterL_, 0, reverbL_, 0),
-      c_RtoRevR_(filterR_, 0, reverbR_, 0),
-
-      // Dry + wet to final (original patch27–30)
-      c_LtoFinal_(leftMixer_, 0, finalL_, 0),
-      c_RevLtoFinal_(reverbL_, 0, finalL_, 1),
-      c_RtoFinal_(rightMixer_, 0, finalR_, 0),
-      c_RevRtoFinal_(reverbR_, 0, finalR_, 1),
-
-      // Final → outputs (original patch31–34)
-      c_finalLtoOut1a_(finalL_, 0, out1_, 0),
-      c_finalLtoOut1b_(finalL_, 0, out1_, 1),
-      c_finalRtoOut2a_(finalR_, 0, out2_, 0),
-      c_finalRtoOut2b_(finalR_, 0, out2_, 1)
+      c_outL0_(outMixL_, 0, out1_, 0),
+      c_outL1_(outMixL_, 0, out1_, 1),
+      c_outR0_(outMixR_, 0, out2_, 0),
+      c_outR1_(outMixR_, 0, out2_, 1)
 {
 }
 
-// =====================================================================
-// Utility helpers
-// =====================================================================
-
-float SoundEngine::logLerp(float lo, float hi, float t)
+void SoundEngine::buildRhodesWavetable()
 {
-    if (lo <= 0.0f || hi <= 0.0f || hi == lo)
-        return lo;
-    return lo * powf(hi / lo, t);
-}
-
-float SoundEngine::sensorValue(const SensorSnapshot &s, SensorSource src)
-{
-    switch (src)
+    // Warm Rhodes-style electric piano harmonic profile
+    for (int i = 0; i < 256; ++i)
     {
-    case SensorSource::PIEZO_0:
-        return s.piezoValue[0];
-    case SensorSource::PIEZO_1:
-        return s.piezoValue[1];
-    case SensorSource::PIEZO_2:
-        return s.piezoValue[2];
-    case SensorSource::PIEZO_3:
-        return s.piezoValue[3];
-    case SensorSource::PIEZO_4:
-        return s.piezoValue[4];
-    case SensorSource::PIEZO_5:
-        return s.piezoValue[5];
-    case SensorSource::TEMPERATURE:
-        return s.temperature;
-    case SensorSource::HUMIDITY:
-        return s.humidity;
-    case SensorSource::LIGHT:
-        return s.light;
-    }
-    return 0.0f;
-}
-
-bool SoundEngine::sensorTriggered(const SensorSnapshot &s, SensorSource src)
-{
-    switch (src)
-    {
-    case SensorSource::PIEZO_0:
-        return s.piezoTriggered[0];
-    case SensorSource::PIEZO_1:
-        return s.piezoTriggered[1];
-    case SensorSource::PIEZO_2:
-        return s.piezoTriggered[2];
-    case SensorSource::PIEZO_3:
-        return s.piezoTriggered[3];
-    case SensorSource::PIEZO_4:
-        return s.piezoTriggered[4];
-    case SensorSource::PIEZO_5:
-        return s.piezoTriggered[5];
-    default:
-        return false;
+        const float ph = 2.0f * PI * i / 256.0f;
+        float s = 1.00f * sinf(ph) + 0.24f * sinf(2.0f * ph) + 0.08f * sinf(3.0f * ph) + 0.03f * sinf(4.0f * ph);
+        s /= 1.35f;
+        rhodesTable_[i] = (int16_t)(s * 32767.0f);
     }
 }
 
-AudioMixer4 &SoundEngine::mixerById(MixerId m)
+void SoundEngine::begin(const InstrumentPreset &preset)
 {
-    switch (m)
+    AudioMemory(160);
+    buildRhodesWavetable();
+
+    for (uint8_t i = 0; i < 4; ++i)
     {
-    case MixerId::MIXER_LEFT:
-        return mixerA_;
-    case MixerId::MIXER_RIGHT:
-        return mixerB_;
-    case MixerId::MIXER_PAD:
-        return padMixer_;
-    }
-    return mixerA_;
-}
-
-// =====================================================================
-// Waveform and voice setup
-// =====================================================================
-
-void SoundEngine::generateWaveform()
-{
-    for (int i = 0; i < 256; i++)
-    {
-        const float phase = 2.0f * PI * i / 256.0f;
-        float s = 1.00f * sinf(phase) + 0.10f * sinf(2.0f * phase) // was 0.20
-                  + 0.05f * sinf(3.0f * phase)                     // was 0.10
-                  + 0.02f * sinf(4.0f * phase)                     // was 0.04
-                  + 0.01f * sinf(5.0f * phase);                    // was 0.02
-        s /= 1.18f;
-        customWaveform_[i] = (int16_t)(s * 32767.0f);
-    }
-}
-
-void SoundEngine::configureEnvelope(uint8_t v, const InstrumentConfig &cfg)
-{
-    auto &env = envelopes_[v];
-    env.delay(0);
-    env.attack(cfg.attackMs);
-    env.hold(cfg.holdMs);
-    env.decay(cfg.decayMs);
-    env.sustain(cfg.sustain);
-    env.release(cfg.releaseMs);
-    env.releaseNoteOn(cfg.releaseNoteOn);
-}
-
-void SoundEngine::initOscillator(uint8_t v, const InstrumentConfig &cfg)
-{
-    auto &osc = voices_[v];
-    osc.arbitraryWaveform(customWaveform_, 172.0f);
-    osc.begin(cfg.baseAmplitude, cfg.baseFrequency, cfg.waveform);
-}
-
-void SoundEngine::routeVoice(uint8_t v, const InstrumentConfig &cfg)
-{
-    const float gain = (cfg.kind == InstrumentKind::CONTINUOUS) ? PAD_GAIN : VOICE_GAIN;
-    mixerById(cfg.mixer).gain(cfg.mixerSlot, gain);
-    // Note: AudioConnection was created in the constructor initializer list.
-}
-
-// =====================================================================
-// Bass (from original sound.cpp)
-// =====================================================================
-
-void SoundEngine::setTemperature(float tempC)
-{
-    if (!isfinite(tempC))
-        return;
-    bassTempC_ = constrain(tempC, 0.0f, 40.0f);
-}
-
-float SoundEngine::bassFrequencyFor(float tempC)
-{
-    if (tempC < 8.0f)
-        return 110.00f; // A2
-    if (tempC < 16.0f)
-        return 138.59f; // C#3
-    if (tempC < 24.0f)
-        return 164.81f; // E3
-    if (tempC < 32.0f)
-        return 220.00f; // A3
-    return 277.18f;     // C#4
-}
-
-void SoundEngine::triggerBass()
-{
-    const float freq = bassFrequencyFor(bassTempC_);
-    const float ampVar = random(75, 101) / 100.0f;
-    bassOsc_.frequency(freq);
-    bassOsc_.amplitude(BASS_AMPLITUDE * ampVar);
-    bassEnv_.noteOn();
-}
-
-void SoundEngine::updateBass()
-{
-    const uint32_t now = millis();
-    if (now - lastBassMs_ < bassInterval_)
-        return;
-    lastBassMs_ = now;
-
-    const float tempRatio = bassTempC_ / 40.0f;
-    const float baseInterval = (float)BASS_MAX_INTERVAL -
-                               tempRatio * (float)(BASS_MAX_INTERVAL - BASS_MIN_INTERVAL);
-    const float timingVar = random(75, 126) / 100.0f;
-    bassInterval_ = (uint32_t)(baseInterval * timingVar);
-
-    if (random(0, 100) < 25)
-        return; // skip 25% of triggers
-    triggerBass();
-}
-
-// =====================================================================
-// Initialization
-// =====================================================================
-
-void SoundEngine::begin()
-{
-    AudioMemory(120); // matches original exactly
-
-    generateWaveform();
-
-    // ---- Configure each instrument voice ----
-    for (int i = 0; i < NUM_INSTRUMENTS; i++)
-    {
-        const auto &cfg = INSTRUMENTS[i];
-        if (cfg.voiceIndex >= MAX_VOICES)
-            continue;
-        initOscillator(cfg.voiceIndex, cfg);
-        configureEnvelope(cfg.voiceIndex, cfg);
-        routeVoice(cfg.voiceIndex, cfg);
-
-        auto &st = contState_[cfg.voiceIndex];
-        st.smoothedFreq = cfg.baseFrequency;
-        if (cfg.kind == InstrumentKind::CONTINUOUS)
-        {
-            // Start at midpoint of modulation range so first update is audible
-            st.smoothedAmp = 0.5f * (cfg.amplitudeLow + cfg.amplitudeHigh);
-            voices_[cfg.voiceIndex].amplitude(st.smoothedAmp);
-        }
+        rainMixL_.gain(i, 0.55f); // was 0.85
+        rainMixR_.gain(i, 0.55f); // was 0.85
     }
 
-    // ---- Bass setup (from original sound.cpp) ----
-    bassOsc_.arbitraryWaveform(customWaveform_, 172.0f);
-    bassOsc_.begin(BASS_AMPLITUDE, 164.81f, WAVEFORM_TRIANGLE);
+    busL_.gain(0, 0.85f); // Primary Left rain (was 0.95)
+    busL_.gain(1, 0.25f); // Crossfeed Right rain (was 0.35)
+    busL_.gain(2, 0.45f); // Centered Ambient Pad + Bass (was 0.25)
+    busL_.gain(3, 0.0f);
+
+    busR_.gain(0, 0.85f);
+    busR_.gain(1, 0.25f);
+    busR_.gain(2, 0.45f);
+    busR_.gain(3, 0.0f);
+
+    padMix_.gain(0, 0.25f);
+    padMix_.gain(1, 0.23f);
+    padMix_.gain(2, 0.21f);
+    padMix_.gain(3, 0.45f); // Bass
+
+    // Bass voice setup
+    bassOsc_.begin(0.55f, 87.31f, WAVEFORM_TRIANGLE);
     bassEnv_.delay(0);
-    bassEnv_.attack(BASS_ATTACK_MS);
-    bassEnv_.hold(BASS_HOLD_MS);
-    bassEnv_.decay(BASS_DECAY_MS);
+    bassEnv_.attack(220.0f);
+    bassEnv_.hold(60.0f);
+    bassEnv_.decay(1800.0f);
     bassEnv_.sustain(0.0f);
-    bassEnv_.release(BASS_RELEASE_MS);
-    bassEnv_.releaseNoteOn(BASS_RELEASE_NOTEON);
+    bassEnv_.release(400.0f);
+    bassEnv_.releaseNoteOn(40.0f);
 
-    leftMixer_.gain(3, BASS_GAIN);
-    rightMixer_.gain(3, BASS_GAIN);
-
-    lastBassMs_ = millis();
-    bassInterval_ = 4000;
-
-    // ---- Routing gains ----
-    leftMixer_.gain(0, 1.0f);  // from mixerA
-    rightMixer_.gain(0, 1.0f); // from mixerB
-    leftMixer_.gain(2, 1.0f);  // from padMixer
-    rightMixer_.gain(2, 1.0f); // from padMixer
-    leftMixer_.gain(1, 0.0f);  // unused
-    rightMixer_.gain(1, 0.0f); // unused
-
-    // ---- Filters and reverb ----
-    setFilter(FILTER_CUTOFF, FILTER_Q);
-    setReverb(REVERB_ROOM, REVERB_DAMP);
-    setMasterVolume(MASTER_VOLUME);
-
-    // ---- Hold all pads open ----
-    for (int i = 0; i < NUM_INSTRUMENTS; i++)
-    {
-        const auto &cfg = INSTRUMENTS[i];
-        if (cfg.kind == InstrumentKind::CONTINUOUS && cfg.voiceIndex < MAX_VOICES)
-        {
-            envelopes_[cfg.voiceIndex].noteOn();
-        }
-    }
+    applyPreset(preset);
+    setMasterVolume(Config::DEFAULT_MASTER_VOLUME);
+    lastSmoothMs_ = millis();
 }
 
-// =====================================================================
-// Main update: turn snapshot into sound
-// =====================================================================
-
-void SoundEngine::processSnapshot(const SensorSnapshot &snap)
+void SoundEngine::applyPreset(const InstrumentPreset &preset)
 {
-    updateBass();
+    activePreset_ = preset;
+    AudioNoInterrupts();
 
-    for (int i = 0; i < NUM_INSTRUMENTS; i++)
+    for (uint8_t i = 0; i < Config::NUM_PIEZOS; ++i)
     {
-        const auto &cfg = INSTRUMENTS[i];
-        const uint8_t v = cfg.voiceIndex;
-        if (v >= MAX_VOICES)
-            continue;
+        rainOsc_[i].arbitraryWaveform(rhodesTable_, 172.0f);
+        rainOsc_[i].begin(0.6f, 220.0f, preset.rain.waveform);
+        rainEnv_[i].delay(0);
+        rainEnv_[i].attack(preset.rain.attackMs);
+        rainEnv_[i].hold(preset.rain.holdMs);
+        rainEnv_[i].decay(preset.rain.decayMs);
+        rainEnv_[i].sustain(0.0f);
+        rainEnv_[i].release(preset.rain.releaseMs);
+        rainEnv_[i].releaseNoteOn(12.0f);
+    }
 
-        if (cfg.kind == InstrumentKind::TRIGGER)
+    for (uint8_t c = 0; c < 3; ++c)
+    {
+        const float detune = 1.0f + ((float)c - 1.0f) * preset.ambient.detuneRatio;
+        padOsc_[c].begin(preset.ambient.baseGain, curPadFreq_[c] * detune, preset.ambient.waveform);
+    }
+
+    masterLpfL_.setLowpass(0, curCutoffHz_, 0.707f);
+    masterLpfR_.setLowpass(0, curCutoffHz_, 0.707f);
+    reverbL_.roomsize(curReverbRoom_);
+    reverbL_.damping(0.55f);
+    reverbR_.roomsize(curReverbRoom_);
+    reverbR_.damping(0.55f);
+
+    AudioInterrupts();
+    updateOutputMix();
+}
+
+void SoundEngine::setMasterVolume(float vol)
+{
+    masterVol_ = constrain(vol, 0.0f, 1.0f);
+    updateOutputMix();
+}
+
+void SoundEngine::updateOutputMix()
+{
+    const float dry = (1.0f - curReverbWet_ * 0.5f) * masterVol_;
+    const float wet = curReverbWet_ * masterVol_;
+    outMixL_.gain(0, dry);
+    outMixL_.gain(1, wet);
+    outMixL_.gain(2, 0.0f);
+    outMixL_.gain(3, 0.0f);
+    outMixR_.gain(0, dry);
+    outMixR_.gain(1, wet);
+    outMixR_.gain(2, 0.0f);
+    outMixR_.gain(3, 0.0f);
+}
+
+void SoundEngine::process(const MusicFrame &frame, uint32_t nowMs)
+{
+    // 1. Trigger raindrop notes
+    for (uint8_t i = 0; i < Config::NUM_PIEZOS; ++i)
+    {
+        if (frame.triggerVoice[i])
         {
-            if (sensorTriggered(snap, cfg.source))
+            baseVoiceFreq_[i] = frame.voiceFreq[i];
+            voiceTrigMs_[i] = nowMs;
+            voiceSweepActive_[i] = (activePreset_.rain.pitchSweepRatio > 0.0f);
+
+            const float startFreq = baseVoiceFreq_[i] * (1.0f + activePreset_.rain.pitchSweepRatio);
+            rainOsc_[i].frequency(startFreq);
+            rainOsc_[i].amplitude(constrain(frame.voiceAmp[i], 0.1f, 0.95f));
+            rainEnv_[i].noteOn();
+        }
+        else if (voiceSweepActive_[i])
+        {
+            const float t = (float)(nowMs - voiceTrigMs_[i]) / activePreset_.rain.pitchSweepMs;
+            if (t >= 1.0f)
             {
-                envelopes_[v].noteOn();
+                rainOsc_[i].frequency(baseVoiceFreq_[i]);
+                voiceSweepActive_[i] = false;
+            }
+            else
+            {
+                const float f = baseVoiceFreq_[i] * (1.0f + activePreset_.rain.pitchSweepRatio * (1.0f - t));
+                rainOsc_[i].frequency(f);
             }
         }
-        else
-        { // CONTINUOUS
-            const float x = sensorValue(snap, cfg.source);
-            auto &st = contState_[v];
+    }
 
-            const float targetAmp = cfg.amplitudeLow + x * (cfg.amplitudeHigh - cfg.amplitudeLow);
-            st.smoothedAmp += (targetAmp - st.smoothedAmp) * cfg.smoothingAlpha;
-            voices_[v].amplitude(st.smoothedAmp);
+    // 2. Trigger ambient bass pulse
+    if (frame.triggerBass)
+    {
+        bassOsc_.frequency(frame.bassFreq);
+        bassOsc_.amplitude(constrain(frame.bassAmp, 0.1f, 0.85f));
+        bassEnv_.noteOn();
+    }
 
-            const float targetFreq = logLerp(cfg.frequencyLow, cfg.frequencyHigh, x);
-            st.smoothedFreq += (targetFreq - st.smoothedFreq) * cfg.smoothingAlpha;
-            voices_[v].frequency(st.smoothedFreq);
+    if (nowMs - lastSmoothMs_ >= 50)
+    {
+        lastSmoothMs_ = nowMs;
+        constexpr float alpha = 0.06f;
+
+        curCutoffHz_ += (frame.filterCutoffHz - curCutoffHz_) * alpha;
+        curReverbRoom_ += (frame.reverbRoom - curReverbRoom_) * alpha;
+        curReverbWet_ += (frame.reverbWet - curReverbWet_) * alpha;
+        curPadLevel_ += (frame.padLevel - curPadLevel_) * alpha;
+
+        const bool updateLpf = fabsf(curCutoffHz_ - appliedCutoffHz_) >= 20.0f;
+        const bool updateRev = fabsf(curReverbRoom_ - appliedReverbRoom_) >= 0.015f;
+        const bool updatePad = fabsf(curPadLevel_ - appliedPadLevel_) >= 0.003f;
+
+        AudioNoInterrupts();
+        if (updateLpf)
+        {
+            appliedCutoffHz_ = curCutoffHz_;
+            masterLpfL_.setLowpass(0, curCutoffHz_, 0.707f);
+            masterLpfR_.setLowpass(0, curCutoffHz_, 0.707f);
+        }
+        if (updateRev)
+        {
+            appliedReverbRoom_ = curReverbRoom_;
+            reverbL_.roomsize(curReverbRoom_);
+            reverbR_.roomsize(curReverbRoom_);
+        }
+        for (uint8_t c = 0; c < 3; ++c)
+        {
+            const float diff = frame.padFreq[c] - curPadFreq_[c];
+            if (fabsf(diff) >= 0.15f)
+            {
+                curPadFreq_[c] += diff * 0.03f;
+                const float detune = 1.0f + ((float)c - 1.0f) * activePreset_.ambient.detuneRatio;
+                padOsc_[c].frequency(curPadFreq_[c] * detune);
+            }
+            if (updatePad)
+            {
+                padOsc_[c].amplitude(curPadLevel_);
+            }
+        }
+        if (updatePad)
+        {
+            appliedPadLevel_ = curPadLevel_;
+        }
+        AudioInterrupts();
+
+        if (updateRev)
+        {
+            updateOutputMix();
         }
     }
 }
 
-// =====================================================================
-// Master controls
-// =====================================================================
-
-void SoundEngine::setMasterVolume(float v)
+void SoundEngine::playSpeakerTest()
 {
-    v = constrain(v, 0.0f, 1.0f);
-    finalL_.gain(0, DRY_GAIN * v);
-    finalL_.gain(1, WET_GAIN * v);
-    finalL_.gain(2, 0.0f);
-    finalL_.gain(3, 0.0f);
-    finalR_.gain(0, DRY_GAIN * v);
-    finalR_.gain(1, WET_GAIN * v);
-    finalR_.gain(2, 0.0f);
-    finalR_.gain(3, 0.0f);
-}
+    Serial.println(F("[Test] Speaker 1 (Left / I2S1)..."));
+    rainOsc_[0].frequency(329.63f);
+    rainOsc_[0].amplitude(0.75f);
+    rainEnv_[0].noteOn();
+    delay(650);
 
-void SoundEngine::setReverb(float roomSize, float damping)
-{
-    roomSize = constrain(roomSize, 0.0f, 1.0f);
-    damping = constrain(damping, 0.0f, 1.0f);
-    reverbL_.roomsize(roomSize);
-    reverbL_.damping(damping);
-    reverbR_.roomsize(roomSize);
-    reverbR_.damping(damping);
-}
-
-void SoundEngine::setFilter(float cutoff, float resonance)
-{
-    cutoff = constrain(cutoff, 100.0f, 15000.0f);
-    resonance = constrain(resonance, 0.5f, 5.0f);
-    filterL_.setLowpass(0, cutoff, resonance);
-    filterR_.setLowpass(0, cutoff, resonance);
-}
-
-// =====================================================================
-// Speaker test (call from setup(), not loop())
-// =====================================================================
-
-void SoundEngine::testSpeakers(uint8_t which, float freq, float amp)
-{
-    // NOTE: This replaces the normal audio path with a raw tone.
-    // Use it as the very first thing after AudioMemory, before begin().
-    // For which: 0 = speaker 1 only, 1 = speaker 2 only, 2 = both.
-    static AudioConnection *t1a = nullptr;
-    static AudioConnection *t1b = nullptr;
-    static AudioConnection *t2a = nullptr;
-    static AudioConnection *t2b = nullptr;
-
-    if (t1a)
-    {
-        delete t1a;
-        t1a = nullptr;
-    }
-    if (t1b)
-    {
-        delete t1b;
-        t1b = nullptr;
-    }
-    if (t2a)
-    {
-        delete t2a;
-        t2a = nullptr;
-    }
-    if (t2b)
-    {
-        delete t2b;
-        t2b = nullptr;
-    }
-
-    testOsc_.begin(amp, freq, WAVEFORM_SINE);
-
-    if (which == 0 || which == 2)
-    {
-        t1a = new AudioConnection(testOsc_, 0, out1_, 0);
-        t1b = new AudioConnection(testOsc_, 0, out1_, 1);
-    }
-    if (which == 1 || which == 2)
-    {
-        t2a = new AudioConnection(testOsc_, 0, out2_, 0);
-        t2b = new AudioConnection(testOsc_, 0, out2_, 1);
-    }
+    Serial.println(F("[Test] Speaker 2 (Right / I2S2)..."));
+    rainOsc_[4].frequency(440.00f);
+    rainOsc_[4].amplitude(0.75f);
+    rainEnv_[4].noteOn();
+    delay(650);
 }

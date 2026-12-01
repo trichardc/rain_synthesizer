@@ -1,20 +1,23 @@
 #pragma once
 #include <Arduino.h>
+#include "config.h"
 
-constexpr uint8_t NUM_PIEZOS = 6;
-
-// All continuous values are normalized to 0.0 .. 1.0.
-// Piezos also carry a "triggered" flag for rising-edge detection.
 struct SensorSnapshot
 {
-    float piezoValue[NUM_PIEZOS];    // 0.0 or 1.0 (digital for now)
-    bool piezoTriggered[NUM_PIEZOS]; // true only on the rising edge
+    // Per-piezo hit events (valid for 1 loop iteration)
+    bool piezoTriggered[Config::NUM_PIEZOS];
+    float piezoVelocity[Config::NUM_PIEZOS];   // 0.0 .. 1.0
+    int16_t piezoRawDelta[Config::NUM_PIEZOS]; // Live deviation from baseline (for serial debugging)
 
-    float temperature; // 0.0 .. 1.0  (0–40 °C)
-    float humidity;    // 0.0 .. 1.0  (0–100 %)
-    float light;       // 0.0 .. 1.0  (0–10 000 lux)
+    // Rolling rain intensity (0.0 = dry, 1.0 = steady rain >= 4 drops/sec)
+    float rainDensity;
 
-    // Raw values, useful for debug prints
+    // Normalized environmental streams (0.0 .. 1.0)
+    float temperature;
+    float humidity;
+    float light;
+
+    // Raw environmental values
     float temperatureC;
     float humidityPct;
     float lightLux;
@@ -25,19 +28,38 @@ class SensorHub
 public:
     void begin();
     void update();
-    const SensorSnapshot &snapshot() const { return snapshot_; }
+    void recalibrateBaselines();
 
+    // Inject a synthetic hit (used by Serial desk-test mode)
+    void injectTestHit(uint8_t sector, float velocity);
+
+    const SensorSnapshot &snapshot() const { return snap_; }
     bool temperatureOk() const { return tempOk_; }
     bool lightOk() const { return lightOk_; }
 
 private:
-    SensorSnapshot snapshot_{};
+    SensorSnapshot snap_{};
     bool tempOk_ = false;
     bool lightOk_ = false;
-    bool prevPiezo_[NUM_PIEZOS] = {};
-    uint32_t lastTriggerMs_[NUM_PIEZOS] = {};
+
+    // Analog baseline & peak-capture state
+    float baseline_[Config::NUM_PIEZOS] = {};
+    int16_t peakDelta_[Config::NUM_PIEZOS] = {};
+    uint32_t peakStartMs_[Config::NUM_PIEZOS] = {};
+    bool capturing_[Config::NUM_PIEZOS] = {};
+    uint32_t lastTriggerMs_[Config::NUM_PIEZOS] = {};
+    bool prevDigital_[Config::NUM_PIEZOS] = {};
+
+    // Rain density leaky integrator
+    float dropRateAccum_ = 0.0f;
+    uint32_t lastDensityMs_ = 0;
     uint32_t lastEnvMs_ = 0;
 
+    void pollPiezosAnalog(uint32_t now);
+    void pollPiezosDigital(uint32_t now);
+    void pollEnvironment(uint32_t now);
+    void updateRainDensity(uint32_t now, uint8_t newHits);
+
     static float normalize(float raw, float lo, float hi);
-    static float normalizeLog(float raw, float lo, float hi); // NEW
+    static float normalizeLog(float raw, float lo, float hi);
 };

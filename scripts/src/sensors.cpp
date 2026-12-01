@@ -2,22 +2,10 @@
 #include <Wire.h>
 #include <Adafruit_SHT31.h>
 #include <Adafruit_VEML7700.h>
+#include <math.h>
 
 namespace
 {
-    constexpr uint8_t PIEZO_PINS[NUM_PIEZOS] = {14, 15, 16, 17, 22, 23};
-    constexpr uint32_t PIEZO_RETRIGGER_MS = 100;
-    constexpr uint32_t ENV_INTERVAL_MS = 200; // was 1000 - now 5 Hz
-    constexpr float LUX_MIN_LOG = 1.0f;       // 1 lux floor for log math
-    constexpr float LUX_MAX_LOG = 5000.0f;
-
-    constexpr float TEMP_MIN_C = 0.0f;
-    constexpr float TEMP_MAX_C = 40.0f;
-    constexpr float HUM_MIN_PCT = 0.0f;
-    constexpr float HUM_MAX_PCT = 100.0f;
-    constexpr float LUX_MIN = 0.0f;
-    constexpr float LUX_MAX = 10000.0f;
-
     Adafruit_SHT31 sht31;
     Adafruit_VEML7700 veml;
 }
@@ -25,25 +13,40 @@ namespace
 float SensorHub::normalize(float raw, float lo, float hi)
 {
     if (!isfinite(raw) || hi <= lo)
-        return 0.0f;
+        return 0.5f;
     return constrain((raw - lo) / (hi - lo), 0.0f, 1.0f);
 }
 
 float SensorHub::normalizeLog(float raw, float lo, float hi)
 {
     if (!isfinite(raw) || hi <= lo || lo <= 0.0f)
-        return 0.0f;
+        return 0.5f;
     const float clamped = constrain(raw, lo, hi);
     return constrain(log10f(clamped / lo) / log10f(hi / lo), 0.0f, 1.0f);
 }
 
 void SensorHub::begin()
 {
-    for (uint8_t i = 0; i < NUM_PIEZOS; i++)
+    if (Config::PIEZO_MODE_ANALOG)
     {
-        pinMode(PIEZO_PINS[i], INPUT);
-        lastTriggerMs_[i] = millis() - PIEZO_RETRIGGER_MS;
+        analogReadResolution(12);
+        analogReadAveraging(4);
     }
+
+    for (uint8_t i = 0; i < Config::NUM_PIEZOS; ++i)
+    {
+        pinMode(Config::PIEZO_PINS[i], (i < Config::ACTIVE_PIEZOS) ? INPUT : INPUT_PULLDOWN);
+        lastTriggerMs_[i] = millis() - Config::PIEZO_RETRIGGER_MS;
+    }
+
+    // Sensible defaults if I2C sensors aren't connected yet
+    snap_.temperatureC = 16.0f;
+    snap_.humidityPct = 78.0f;
+    snap_.lightLux = 180.0f;
+    snap_.temperature = normalize(snap_.temperatureC, Config::TEMP_MIN_C, Config::TEMP_MAX_C);
+    snap_.humidity = normalize(snap_.humidityPct, Config::HUM_MIN_PCT, Config::HUM_MAX_PCT);
+    snap_.light = normalizeLog(snap_.lightLux, Config::LUX_MIN, Config::LUX_MAX);
+
     Wire.begin();
     Wire.setClock(100000);
     tempOk_ = sht31.begin(0x44);
@@ -53,60 +56,200 @@ void SensorHub::begin()
         veml.setGain(VEML7700_GAIN_1);
         veml.setIntegrationTime(VEML7700_IT_25MS);
     }
+
+    if (Config::PIEZO_MODE_ANALOG)
+    {
+        recalibrateBaselines();
+    }
+
+    lastDensityMs_ = millis();
+    lastEnvMs_ = millis();
+    pollEnvironment(millis());
+}
+
+void SensorHub::recalibrateBaselines()
+{
+    for (uint8_t i = 0; i < Config::NUM_PIEZOS; ++i)
+    {
+        uint32_t sum = 0;
+        for (int s = 0; s < 32; ++s)
+        {
+            sum += analogRead(Config::PIEZO_PINS[i]);
+            delayMicroseconds(100);
+        }
+        baseline_[i] = sum / 32.0f;
+        capturing_[i] = false;
+        peakDelta_[i] = 0;
+    }
+}
+
+void SensorHub::injectTestHit(uint8_t sector, float velocity)
+{
+    if (sector >= Config::NUM_PIEZOS)
+        return;
+    snap_.piezoTriggered[sector] = true;
+    snap_.piezoVelocity[sector] = constrain(velocity, 0.1f, 1.0f);
+    dropRateAccum_ += 1.0f;
 }
 
 void SensorHub::update()
 {
     const uint32_t now = millis();
 
-    // --- Piezos ---
-    for (uint8_t i = 0; i < NUM_PIEZOS; i++)
+    for (uint8_t i = 0; i < Config::NUM_PIEZOS; ++i)
     {
-        const bool raw = (digitalRead(PIEZO_PINS[i]) == HIGH);
-        const bool rising = raw && !prevPiezo_[i];
-        const bool debounced = (now - lastTriggerMs_[i]) >= PIEZO_RETRIGGER_MS;
+        snap_.piezoTriggered[i] = false;
+        snap_.piezoVelocity[i] = 0.0f;
+    }
 
-        snapshot_.piezoTriggered[i] = rising && debounced;
-        if (snapshot_.piezoTriggered[i])
+    if (Config::PIEZO_MODE_ANALOG)
+    {
+        pollPiezosAnalog(now);
+    }
+    else
+    {
+        pollPiezosDigital(now);
+    }
+
+    uint8_t newHits = 0;
+    for (uint8_t i = 0; i < Config::NUM_PIEZOS; ++i)
+    {
+        if (snap_.piezoTriggered[i])
+            newHits++;
+    }
+    updateRainDensity(now, newHits);
+
+    if (now - lastEnvMs_ >= Config::ENV_INTERVAL_MS)
+    {
+        lastEnvMs_ = now;
+        pollEnvironment(now);
+    }
+}
+
+void SensorHub::pollPiezosAnalog(uint32_t now)
+{
+    int8_t bestSector = -1;
+    int16_t bestPeak = 0;
+
+    for (uint8_t i = 0; i < Config::ACTIVE_PIEZOS; ++i)
+    {
+        const int16_t raw = analogRead(Config::PIEZO_PINS[i]);
+        const int16_t delta = abs(raw - (int16_t)baseline_[i]);
+        snap_.piezoRawDelta[i] = delta;
+
+        const bool inLockout = (now - lastTriggerMs_[i]) < Config::PIEZO_RETRIGGER_MS;
+
+        if (!capturing_[i])
         {
-            lastTriggerMs_[i] = now;
-            snapshot_.piezoValue[i] = 1.0f;
+            if (!inLockout && delta >= Config::PIEZO_TRIGGER_DELTA)
+            {
+                capturing_[i] = true;
+                peakStartMs_[i] = now;
+                peakDelta_[i] = delta;
+            }
+            else if (delta < Config::PIEZO_TRIGGER_DELTA / 2)
+            {
+                // Slow DC baseline tracking (compensates for temperature/power drift)
+                baseline_[i] += (raw - baseline_[i]) * 0.0005f;
+            }
         }
         else
         {
-            snapshot_.piezoValue[i] = raw ? 1.0f : 0.0f;
+            if (delta > peakDelta_[i])
+            {
+                peakDelta_[i] = delta;
+            }
+            if (now - peakStartMs_[i] >= Config::PIEZO_PEAK_WINDOW_MS)
+            {
+                capturing_[i] = false;
+                if (Config::SUPPRESS_RIB_CROSSTALK)
+                {
+                    if (peakDelta_[i] > bestPeak)
+                    {
+                        bestPeak = peakDelta_[i];
+                        bestSector = i;
+                    }
+                }
+                else
+                {
+                    lastTriggerMs_[i] = now;
+                    snap_.piezoTriggered[i] = true;
+                    const float norm = (float)(peakDelta_[i] - Config::PIEZO_TRIGGER_DELTA) /
+                                       (float)(Config::PIEZO_MAX_DELTA - Config::PIEZO_TRIGGER_DELTA);
+                    snap_.piezoVelocity[i] = constrain(0.25f + 0.75f * norm, 0.25f, 1.0f);
+                }
+                peakDelta_[i] = 0;
+            }
         }
-        prevPiezo_[i] = raw;
     }
 
-    // --- Environmental sensors, once per second ---
-    if (now - lastEnvMs_ >= ENV_INTERVAL_MS)
+    if (Config::SUPPRESS_RIB_CROSSTALK && bestSector >= 0)
     {
-        lastEnvMs_ = now;
+        lastTriggerMs_[bestSector] = now;
+        snap_.piezoTriggered[bestSector] = true;
+        const float norm = (float)(bestPeak - Config::PIEZO_TRIGGER_DELTA) /
+                           (float)(Config::PIEZO_MAX_DELTA - Config::PIEZO_TRIGGER_DELTA);
+        snap_.piezoVelocity[bestSector] = constrain(0.25f + 0.75f * norm, 0.25f, 1.0f);
+    }
+}
 
-        if (tempOk_)
+void SensorHub::pollPiezosDigital(uint32_t now)
+{
+    for (uint8_t i = 0; i < Config::ACTIVE_PIEZOS; ++i)
+    {
+        const bool cur = (digitalRead(Config::PIEZO_PINS[i]) == HIGH);
+        const bool rising = cur && !prevDigital_[i];
+        prevDigital_[i] = cur;
+        snap_.piezoRawDelta[i] = cur ? 1 : 0;
+
+        if (rising && (now - lastTriggerMs_[i] >= Config::PIEZO_RETRIGGER_MS))
         {
-            const float t = sht31.readTemperature();
-            const float h = sht31.readHumidity();
-            if (isfinite(t))
-            {
-                snapshot_.temperatureC = t;
-                snapshot_.temperature = normalize(t, TEMP_MIN_C, TEMP_MAX_C);
-            }
-            if (isfinite(h))
-            {
-                snapshot_.humidityPct = h;
-                snapshot_.humidity = normalize(h, HUM_MIN_PCT, HUM_MAX_PCT);
-            }
+            lastTriggerMs_[i] = now;
+            snap_.piezoTriggered[i] = true;
+            snap_.piezoVelocity[i] = 0.75f;
         }
-        if (lightOk_)
+    }
+}
+
+void SensorHub::updateRainDensity(uint32_t now, uint8_t newHits)
+{
+    dropRateAccum_ += (float)newHits;
+    const uint32_t dtMs = now - lastDensityMs_;
+    if (dtMs >= 50)
+    {
+        lastDensityMs_ = now;
+        // 4-second exponential decay window
+        const float decay = expf(-(float)dtMs / 4000.0f);
+        dropRateAccum_ *= decay;
+        // ~16 hits in the 4s window (~4 drops/sec) = density 1.0
+        snap_.rainDensity = constrain(dropRateAccum_ / 16.0f, 0.0f, 1.0f);
+    }
+}
+
+void SensorHub::pollEnvironment(uint32_t /*now*/)
+{
+    if (tempOk_)
+    {
+        const float t = sht31.readTemperature();
+        const float h = sht31.readHumidity();
+        if (isfinite(t))
         {
-            const float l = veml.readLux();
-            if (isfinite(l))
-            {
-                snapshot_.lightLux = l;
-                snapshot_.light = normalizeLog(l, LUX_MIN_LOG, LUX_MAX_LOG);
-            }
+            snap_.temperatureC = t;
+            snap_.temperature = normalize(t, Config::TEMP_MIN_C, Config::TEMP_MAX_C);
+        }
+        if (isfinite(h))
+        {
+            snap_.humidityPct = h;
+            snap_.humidity = normalize(h, Config::HUM_MIN_PCT, Config::HUM_MAX_PCT);
+        }
+    }
+    if (lightOk_)
+    {
+        const float l = veml.readLux();
+        if (isfinite(l))
+        {
+            snap_.lightLux = l;
+            snap_.light = normalizeLog(l, Config::LUX_MIN, Config::LUX_MAX);
         }
     }
 }
