@@ -1,120 +1,69 @@
 #include <Arduino.h>
 #include "config.h"
 #include "sensors.h"
-#include "instruments.h"
-#include "sound_engine.h"
 
 namespace
 {
     SensorHub sensors;
-    InstrumentMapper mapper;
-    SoundEngine engine;
+    uint32_t lastEnvSendMs = 0;
 
-    bool piezoMonitorMode = false;
-    bool deskRainSim = false;
-    uint32_t lastPrintMs = 0;
-    uint32_t nextSimDropMs = 0;
-
-    void handleSerialCommands(uint32_t now)
+    void sendLine(const char *line)
     {
-        while (Serial.available())
-        {
-            const char cmd = Serial.read();
-            if (cmd >= '1' && cmd < ('1' + NUM_PRESETS))
-            {
-                mapper.setPreset(cmd - '1');
-                engine.applyPreset(mapper.preset());
-                Serial.print(F("[Preset] "));
-                Serial.println(mapper.preset().name);
-            }
-            else if (cmd == 't' || cmd == 'T')
-            {
-                engine.playSpeakerTest();
-            }
-            else if (cmd == 'p' || cmd == 'P')
-            {
-                piezoMonitorMode = !piezoMonitorMode;
-                Serial.println(piezoMonitorMode ? F("[Monitor] Piezo ADC ON") : F("[Monitor] Piezo ADC OFF"));
-            }
-            else if (cmd == 'c' || cmd == 'C')
-            {
-                sensors.recalibrateBaselines();
-                Serial.println(F("[Calibrate] Baselines reset"));
-            }
-            else if (cmd == 'r' || cmd == 'R')
-            {
-                deskRainSim = !deskRainSim;
-                Serial.println(deskRainSim ? F("[Sim] Desk rain ON") : F("[Sim] Desk rain OFF"));
-            }
-        }
-
-        if (deskRainSim && now >= nextSimDropMs)
-        {
-            nextSimDropMs = now + random(250, 1200);
-            sensors.injectTestHit(random(0, Config::NUM_PIEZOS), random(35, 95) / 100.0f);
-        }
+        Serial.println(line);  // USB -> Laptop live_player.py
+        Serial1.println(line); // Pin 1 (TX1) -> Future ESP8266
     }
-} // namespace
+}
 
 void setup()
 {
+    pinMode(LED_BUILTIN, OUTPUT);
+    digitalWrite(LED_BUILTIN, HIGH);
+
     Serial.begin(115200);
-    while (!Serial && millis() < 2500)
+    Serial1.begin(115200);
+    while (!Serial && millis() < 2000)
     {
     }
 
     sensors.begin();
-    mapper.setPreset(Config::DEFAULT_PRESET_INDEX);
-    engine.begin(mapper.preset());
-
-    Serial.println(F("=== Rain Synthesizer Ready ==="));
-    Serial.println(sensors.temperatureOk() ? F("SHT31: OK") : F("SHT31: N/A (using default 16C/78%)"));
-    Serial.println(sensors.lightOk() ? F("VEML7700: OK") : F("VEML7700: N/A (using default 180 lux)"));
-    Serial.println(F("Keys: [1-3] Presets | [t] L/R Speaker Test | [p] Piezo Monitor | [c] Calibrate | [r] Desk Rain Sim"));
-
-    engine.playSpeakerTest();
+    Serial.println(F("# Rain Synth USB + UART Streamer Ready"));
 }
 
 void loop()
 {
     const uint32_t now = millis();
     sensors.update();
-    handleSerialCommands(now);
-
     const auto &snap = sensors.snapshot();
-    const MusicFrame frame = mapper.map(snap, now);
-    engine.process(frame, now);
 
-    if (piezoMonitorMode && (now - lastPrintMs >= 100))
+    // Handle calibration command from laptop if needed
+    while (Serial.available())
     {
-        lastPrintMs = now;
-        for (uint8_t i = 0; i < Config::NUM_PIEZOS; ++i)
+        char c = Serial.read();
+        if (c == 'c' || c == 'C')
         {
-            Serial.print('P');
-            Serial.print(i + 1);
-            Serial.print(':');
-            Serial.print(snap.piezoRawDelta[i]);
-            Serial.print('\t');
+            sensors.recalibrateBaselines();
+            Serial.println(F("# Baselines recalibrated"));
         }
-        Serial.println();
     }
-    else if (!piezoMonitorMode && (now - lastPrintMs >= 2000))
+
+    char buf[64];
+
+    // 1. Stream piezo hits immediately
+    for (uint8_t i = 0; i < Config::NUM_PIEZOS; ++i)
     {
-        lastPrintMs = now;
-        Serial.print(F("Preset="));
-        Serial.print(mapper.preset().name);
-        Serial.print(F(" | T="));
-        Serial.print(snap.temperatureC, 1);
-        Serial.print(F("C"));
-        Serial.print(F(" H="));
-        Serial.print(snap.humidityPct, 0);
-        Serial.print(F("%"));
-        Serial.print(F(" L="));
-        Serial.print(snap.lightLux, 0);
-        Serial.print(F("lux"));
-        Serial.print(F(" | Rain="));
-        Serial.print(snap.rainDensity, 2);
-        Serial.print(F(" | AudioMemMax="));
-        Serial.println(AudioMemoryUsageMax());
+        if (snap.piezoTriggered[i])
+        {
+            snprintf(buf, sizeof(buf), "H,%u,%.2f", i, snap.piezoVelocity[i]);
+            sendLine(buf);
+        }
+    }
+
+    // 2. Stream temperature / humidity / light at 2 Hz
+    if (now - lastEnvSendMs >= 500)
+    {
+        lastEnvSendMs = now;
+        snprintf(buf, sizeof(buf), "E,%.1f,%.1f,%.1f",
+                 snap.temperatureC, snap.humidityPct, snap.lightLux);
+        sendLine(buf);
     }
 }

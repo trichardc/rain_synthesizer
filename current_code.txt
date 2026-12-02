@@ -1,0 +1,4036 @@
+﻿
+--- FILE: C:\Users\richa\Desktop\UNI\RISD\fall26\human_mind\rain_synthesizer\circuit_test_new\circuit_test_new.ino ---
+
+#include <Wire.h>
+#include <Adafruit_SHT31.h>
+#include <Adafruit_VEML7700.h>
+
+// ===== Digital piezo pins (direct, no multiplexer) =====
+const int PIEZO_PINS[] = {14, 15, 16, 17, 18, 19, 20, 21};
+
+const int NUM_PIEZOS = sizeof(PIEZO_PINS) / sizeof(PIEZO_PINS[0]);
+
+// ===== I2C sensors =====
+Adafruit_SHT31    sht31 = Adafruit_SHT31();
+Adafruit_VEML7700 veml  = Adafruit_VEML7700();
+bool sht31_ok = false, veml_ok = false;
+
+// ===== Scheduling =====
+const unsigned long REPORT_MS = 33;     // 30 Hz output
+const unsigned long I2C_MS    = 1000;   // env sensors once/sec
+
+unsigned long lastReport = 0;
+unsigned long lastI2C    = 0;
+
+// Per-channel peak tracking
+int chMin[8];   // sized for the eventual 8-channel case
+int chMax[8];
+
+float tempC = -999, humid = -999, lux = -999;
+
+void setup() {
+  Serial.begin(115200);
+  while (!Serial && millis() < 3000);
+
+  for (int i = 0; i < NUM_PIEZOS; i++) {
+    pinMode(PIEZO_PINS[i], INPUT);
+    chMin[i] = 1;
+    chMax[i] = 0;
+  }
+
+  Wire.begin();
+  Wire.setClock(100000);
+
+  sht31_ok = sht31.begin(0x44);
+  Serial.println(sht31_ok ? "SHT31 OK" : "SHT31 NOT FOUND");
+
+  veml_ok = veml.begin();
+  if (veml_ok) {
+    veml.setGain(VEML7700_GAIN_1);
+    veml.setIntegrationTime(VEML7700_IT_25MS);
+    Serial.println("VEML7700 OK");
+  } else {
+    Serial.println("VEML7700 NOT FOUND");
+  }
+
+  Serial.println("direct piezo mode started");
+}
+
+void loop() {
+  // 1) Read every piezo pin back-to-back (no settling delay needed)
+  for (int ch = 0; ch < NUM_PIEZOS; ch++) {
+    int v = digitalRead(PIEZO_PINS[ch]);
+    if (v == LOW) chMin[ch] = 0;
+    if (v == HIGH) chMax[ch] = 1;
+  }
+
+  unsigned long now = millis();
+
+  // 2) Environmental sensors, once per second
+  if (now - lastI2C >= I2C_MS) {
+    lastI2C = now;
+    if (sht31_ok) {
+      float tt = sht31.readTemperature();
+      float hh = sht31.readHumidity();
+      if (!isnan(tt)) tempC = tt;
+      if (!isnan(hh)) humid = hh;
+    }
+    if (veml_ok) {
+      float ll = veml.readLux();
+      if (!isnan(ll)) lux = ll;
+    }
+  }
+
+  // 3) Report at 30 Hz
+  if (now - lastReport >= REPORT_MS) {
+    lastReport = now;
+
+    for (int ch = 0; ch < NUM_PIEZOS; ch++) {
+      Serial.print("P");
+      Serial.print(ch);
+      Serial.print(":");
+      Serial.print(chMax[ch] - chMin[ch]);
+      Serial.print(",");
+    }
+    Serial.print("Temp:");
+    Serial.print(tempC, 2);
+    Serial.print(",Hum:");
+    Serial.print(humid, 2);
+    Serial.print(",Lux:");
+    Serial.println(lux, 1);
+
+    // Reset windows for the next report
+    for (int ch = 0; ch < NUM_PIEZOS; ch++) {
+      chMin[ch] = 1;
+      chMax[ch] = 0;
+    }
+  }
+}
+
+--- FILE: C:\Users\richa\Desktop\UNI\RISD\fall26\human_mind\rain_synthesizer\deprecated\instruments.cpp ---
+
+#include "instruments.h"
+
+const InstrumentConfig INSTRUMENTS[] = {
+
+    // ---- Piezos: all SINE for gentleness, longer decay for "pluck" ----
+    // amplitude 0.60 (was 0.80), attack 15ms (was 8), decay 1500ms (was 1200)
+    {"Piezo A2", InstrumentKind::TRIGGER, SensorSource::PIEZO_0,
+     0, MixerId::MIXER_LEFT, 0,
+     110.00f, 0.60f, WAVEFORM_SINE,
+     0, 0, 0, 0, 0,
+     15.0f, 5.0f, 1500.0f, 0.0f, 300.0f, 10.0f},
+
+    {"Piezo E3", InstrumentKind::TRIGGER, SensorSource::PIEZO_1,
+     1, MixerId::MIXER_LEFT, 1,
+     164.81f, 0.60f, WAVEFORM_SINE,
+     0, 0, 0, 0, 0,
+     15.0f, 5.0f, 1500.0f, 0.0f, 300.0f, 10.0f},
+
+    {"Piezo A3", InstrumentKind::TRIGGER, SensorSource::PIEZO_2,
+     2, MixerId::MIXER_LEFT, 2,
+     220.00f, 0.60f, WAVEFORM_SINE,
+     0, 0, 0, 0, 0,
+     15.0f, 5.0f, 1500.0f, 0.0f, 300.0f, 10.0f},
+
+    {"Piezo C#4", InstrumentKind::TRIGGER, SensorSource::PIEZO_3,
+     3, MixerId::MIXER_RIGHT, 0,
+     277.18f, 0.60f, WAVEFORM_SINE,
+     0, 0, 0, 0, 0,
+     15.0f, 5.0f, 1500.0f, 0.0f, 300.0f, 10.0f},
+
+    {"Piezo E4", InstrumentKind::TRIGGER, SensorSource::PIEZO_4,
+     4, MixerId::MIXER_RIGHT, 1,
+     329.63f, 0.60f, WAVEFORM_SINE,
+     0, 0, 0, 0, 0,
+     15.0f, 5.0f, 1500.0f, 0.0f, 300.0f, 10.0f},
+
+    {"Piezo A4", InstrumentKind::TRIGGER, SensorSource::PIEZO_5,
+     5, MixerId::MIXER_RIGHT, 2,
+     440.00f, 0.60f, WAVEFORM_SINE,
+     0, 0, 0, 0, 0,
+     15.0f, 5.0f, 1500.0f, 0.0f, 300.0f, 10.0f},
+
+    // ---- Pads: quieter amplitudes, wider light range, slower smoothing ----
+    // Note: smoothingAlpha 0.02 â†’ 0.01 (Ï„ = 500 ms, so pad pitch is always
+    // in motion when the sensor changes at 5 Hz, giving a continuous glide)
+    {"Temperature Pad", InstrumentKind::CONTINUOUS, SensorSource::TEMPERATURE,
+     6, MixerId::MIXER_PAD, 0,
+     165.00f, 0.30f, WAVEFORM_SINE,
+     110.00f, 220.00f, 0.20f, 0.35f, 0.01f,
+     800.0f, 0.0f, 300.0f, 0.90f, 500.0f, 10.0f},
+
+    {"Humidity Pad", InstrumentKind::CONTINUOUS, SensorSource::HUMIDITY,
+     7, MixerId::MIXER_PAD, 1,
+     330.00f, 0.30f, WAVEFORM_TRIANGLE,
+     220.00f, 440.00f, 0.18f, 0.32f, 0.01f,
+     900.0f, 0.0f, 300.0f, 0.90f, 500.0f, 10.0f},
+
+    {"Light Pad", InstrumentKind::CONTINUOUS, SensorSource::LIGHT,
+     8, MixerId::MIXER_PAD, 2,
+     550.00f, 0.25f, WAVEFORM_SINE,
+     300.00f, 1000.00f, 0.15f, 0.30f, 0.01f, // was 440-880, now 300-1000
+     1000.0f, 0.0f, 300.0f, 0.90f, 500.0f, 10.0f},
+};
+
+const int NUM_INSTRUMENTS = sizeof(INSTRUMENTS) / sizeof(INSTRUMENTS[0]);
+
+--- FILE: C:\Users\richa\Desktop\UNI\RISD\fall26\human_mind\rain_synthesizer\deprecated\instruments.h ---
+
+#pragma once
+#include <Arduino.h>
+#include <Audio.h>
+
+enum class InstrumentKind : uint8_t
+{
+    TRIGGER,    // Fires on rising edge, envelope decays to silence
+    CONTINUOUS, // Held open; amplitude/frequency track sensor
+};
+
+enum class SensorSource : uint8_t
+{
+    PIEZO_0,
+    PIEZO_1,
+    PIEZO_2,
+    PIEZO_3,
+    PIEZO_4,
+    PIEZO_5,
+    TEMPERATURE,
+    HUMIDITY,
+    LIGHT,
+};
+
+enum class MixerId : uint8_t
+{
+    MIXER_LEFT,
+    MIXER_RIGHT,
+    MIXER_PAD,
+};
+
+struct InstrumentConfig
+{
+    const char *name;
+    InstrumentKind kind;
+    SensorSource source;
+    uint8_t voiceIndex;
+    MixerId mixer;
+    uint8_t mixerSlot;
+
+    float baseFrequency;
+    float baseAmplitude;
+    uint16_t waveform;
+
+    float frequencyLow;
+    float frequencyHigh;
+    float amplitudeLow;
+    float amplitudeHigh;
+    float smoothingAlpha;
+
+    float attackMs;
+    float holdMs;
+    float decayMs;
+    float sustain;
+    float releaseMs;
+    float releaseNoteOn;
+};
+
+extern const InstrumentConfig INSTRUMENTS[];
+extern const int NUM_INSTRUMENTS;
+
+--- FILE: C:\Users\richa\Desktop\UNI\RISD\fall26\human_mind\rain_synthesizer\deprecated\main.cpp ---
+
+#include <Arduino.h>
+#include "sensors.h"
+#include "instruments.h"
+#include "sound_engine.h"
+
+namespace
+{
+    SensorHub sensors;
+    SoundEngine engine;
+
+    uint32_t lastPrint = 0;
+    uint32_t lastPiezoPrint = 0;
+    int piezoTriggerCounts[NUM_PIEZOS] = {0};
+    constexpr uint32_t PRINT_MS = 2000;
+}
+
+void setup()
+{
+    Serial.begin(115200);
+    while (!Serial && millis() < 3000)
+        ;
+
+    sensors.begin();
+    engine.begin();
+    engine.setMasterVolume(0.85f);
+
+    Serial.println(sensors.temperatureOk() ? "SHT31 OK" : "SHT31 N/A");
+    Serial.println(sensors.lightOk() ? "VEML7700 OK" : "VEML7700 N/A");
+    Serial.print(F("Instruments: "));
+    Serial.println(NUM_INSTRUMENTS);
+    Serial.print(F("AudioMemory max used: "));
+    Serial.println(AudioMemoryUsageMax());
+}
+
+void loop()
+{
+    sensors.update();
+    const auto &snap = sensors.snapshot();
+
+    // Forward temperature to bass instrument
+    engine.setTemperature(snap.temperatureC);
+
+    // Count any piezo triggers before engine processes them
+    for (int i = 0; i < NUM_PIEZOS; i++)
+    {
+        if (snap.piezoTriggered[i])
+            piezoTriggerCounts[i]++;
+    }
+
+    engine.processSnapshot(snap);
+
+    const uint32_t now = millis();
+
+    // Print sensor state every 2s
+    if (now - lastPrint >= PRINT_MS)
+    {
+        lastPrint = now;
+        Serial.print(F("T="));
+        Serial.print(snap.temperature, 2);
+        Serial.print(F(" H="));
+        Serial.print(snap.humidity, 2);
+        Serial.print(F(" L="));
+        Serial.print(snap.light, 2);
+        Serial.print(F("  raw: "));
+        Serial.print(snap.temperatureC, 1);
+        Serial.print("C ");
+        Serial.print(snap.humidityPct, 0);
+        Serial.print("% ");
+        Serial.print(snap.lightLux, 0);
+        Serial.print("lux");
+        Serial.println();
+    }
+
+    // Print piezo trigger counts every 2s
+    if (now - lastPiezoPrint >= PRINT_MS)
+    {
+        lastPiezoPrint = now;
+        Serial.print(F("Piezo triggers/2s: "));
+        for (int i = 0; i < NUM_PIEZOS; i++)
+        {
+            Serial.print(F("P"));
+            Serial.print(i);
+            Serial.print(F("="));
+            Serial.print(piezoTriggerCounts[i]);
+            Serial.print(' ');
+            piezoTriggerCounts[i] = 0;
+        }
+        Serial.println();
+    }
+}
+
+--- FILE: C:\Users\richa\Desktop\UNI\RISD\fall26\human_mind\rain_synthesizer\deprecated\sensors.cpp ---
+
+#include "sensors.h"
+#include <Wire.h>
+#include <Adafruit_SHT31.h>
+#include <Adafruit_VEML7700.h>
+
+namespace
+{
+    constexpr uint8_t PIEZO_PINS[NUM_PIEZOS] = {14, 15, 16, 17, 22, 23};
+    constexpr uint32_t PIEZO_RETRIGGER_MS = 100;
+    constexpr uint32_t ENV_INTERVAL_MS = 200; // was 1000 - now 5 Hz
+    constexpr float LUX_MIN_LOG = 1.0f;       // 1 lux floor for log math
+    constexpr float LUX_MAX_LOG = 5000.0f;
+
+    constexpr float TEMP_MIN_C = 0.0f;
+    constexpr float TEMP_MAX_C = 40.0f;
+    constexpr float HUM_MIN_PCT = 0.0f;
+    constexpr float HUM_MAX_PCT = 100.0f;
+    constexpr float LUX_MIN = 0.0f;
+    constexpr float LUX_MAX = 10000.0f;
+
+    Adafruit_SHT31 sht31;
+    Adafruit_VEML7700 veml;
+}
+
+float SensorHub::normalize(float raw, float lo, float hi)
+{
+    if (!isfinite(raw) || hi <= lo)
+        return 0.0f;
+    return constrain((raw - lo) / (hi - lo), 0.0f, 1.0f);
+}
+
+float SensorHub::normalizeLog(float raw, float lo, float hi)
+{
+    if (!isfinite(raw) || hi <= lo || lo <= 0.0f)
+        return 0.0f;
+    const float clamped = constrain(raw, lo, hi);
+    return constrain(log10f(clamped / lo) / log10f(hi / lo), 0.0f, 1.0f);
+}
+
+void SensorHub::begin()
+{
+    for (uint8_t i = 0; i < NUM_PIEZOS; i++)
+    {
+        pinMode(PIEZO_PINS[i], INPUT);
+        lastTriggerMs_[i] = millis() - PIEZO_RETRIGGER_MS;
+    }
+    Wire.begin();
+    Wire.setClock(100000);
+    tempOk_ = sht31.begin(0x44);
+    lightOk_ = veml.begin();
+    if (lightOk_)
+    {
+        veml.setGain(VEML7700_GAIN_1);
+        veml.setIntegrationTime(VEML7700_IT_25MS);
+    }
+}
+
+void SensorHub::update()
+{
+    const uint32_t now = millis();
+
+    // --- Piezos ---
+    for (uint8_t i = 0; i < NUM_PIEZOS; i++)
+    {
+        const bool raw = (digitalRead(PIEZO_PINS[i]) == HIGH);
+        const bool rising = raw && !prevPiezo_[i];
+        const bool debounced = (now - lastTriggerMs_[i]) >= PIEZO_RETRIGGER_MS;
+
+        snapshot_.piezoTriggered[i] = rising && debounced;
+        if (snapshot_.piezoTriggered[i])
+        {
+            lastTriggerMs_[i] = now;
+            snapshot_.piezoValue[i] = 1.0f;
+        }
+        else
+        {
+            snapshot_.piezoValue[i] = raw ? 1.0f : 0.0f;
+        }
+        prevPiezo_[i] = raw;
+    }
+
+    // --- Environmental sensors, once per second ---
+    if (now - lastEnvMs_ >= ENV_INTERVAL_MS)
+    {
+        lastEnvMs_ = now;
+
+        if (tempOk_)
+        {
+            const float t = sht31.readTemperature();
+            const float h = sht31.readHumidity();
+            if (isfinite(t))
+            {
+                snapshot_.temperatureC = t;
+                snapshot_.temperature = normalize(t, TEMP_MIN_C, TEMP_MAX_C);
+            }
+            if (isfinite(h))
+            {
+                snapshot_.humidityPct = h;
+                snapshot_.humidity = normalize(h, HUM_MIN_PCT, HUM_MAX_PCT);
+            }
+        }
+        if (lightOk_)
+        {
+            const float l = veml.readLux();
+            if (isfinite(l))
+            {
+                snapshot_.lightLux = l;
+                snapshot_.light = normalizeLog(l, LUX_MIN_LOG, LUX_MAX_LOG);
+            }
+        }
+    }
+}
+
+--- FILE: C:\Users\richa\Desktop\UNI\RISD\fall26\human_mind\rain_synthesizer\deprecated\sensors.h ---
+
+#pragma once
+#include <Arduino.h>
+
+constexpr uint8_t NUM_PIEZOS = 6;
+
+// All continuous values are normalized to 0.0 .. 1.0.
+// Piezos also carry a "triggered" flag for rising-edge detection.
+struct SensorSnapshot
+{
+    float piezoValue[NUM_PIEZOS];    // 0.0 or 1.0 (digital for now)
+    bool piezoTriggered[NUM_PIEZOS]; // true only on the rising edge
+
+    float temperature; // 0.0 .. 1.0  (0â€“40 Â°C)
+    float humidity;    // 0.0 .. 1.0  (0â€“100 %)
+    float light;       // 0.0 .. 1.0  (0â€“10 000 lux)
+
+    // Raw values, useful for debug prints
+    float temperatureC;
+    float humidityPct;
+    float lightLux;
+};
+
+class SensorHub
+{
+public:
+    void begin();
+    void update();
+    const SensorSnapshot &snapshot() const { return snapshot_; }
+
+    bool temperatureOk() const { return tempOk_; }
+    bool lightOk() const { return lightOk_; }
+
+private:
+    SensorSnapshot snapshot_{};
+    bool tempOk_ = false;
+    bool lightOk_ = false;
+    bool prevPiezo_[NUM_PIEZOS] = {};
+    uint32_t lastTriggerMs_[NUM_PIEZOS] = {};
+    uint32_t lastEnvMs_ = 0;
+
+    static float normalize(float raw, float lo, float hi);
+    static float normalizeLog(float raw, float lo, float hi); // NEW
+};
+
+--- FILE: C:\Users\richa\Desktop\UNI\RISD\fall26\human_mind\rain_synthesizer\deprecated\sound_engine.cpp ---
+
+#include "sound_engine.h"
+#include <math.h>
+
+namespace
+{
+    constexpr float VOICE_GAIN = 0.15f; // was 0.18
+    constexpr float PAD_GAIN = 0.18f;   // was 0.55 - pads were shouting over piezos
+    constexpr float BASS_GAIN = 0.10f;
+    constexpr float DRY_GAIN = 0.75f;
+    constexpr float WET_GAIN = 0.25f;
+    constexpr float MASTER_VOLUME = 0.60f;   // was 0.85
+    constexpr float FILTER_CUTOFF = 2000.0f; // was 3500 - softer highs
+    constexpr float FILTER_Q = 0.707f;
+    constexpr float REVERB_ROOM = 0.70f;
+    constexpr float REVERB_DAMP = 0.55f;
+
+    // Bass params from original
+    constexpr float BASS_AMPLITUDE = 0.50f;
+    constexpr float BASS_ATTACK_MS = 90.0f;
+    constexpr float BASS_HOLD_MS = 30.0f;
+    constexpr float BASS_DECAY_MS = 1000.0f;
+    constexpr float BASS_RELEASE_MS = 300.0f;
+    constexpr float BASS_RELEASE_NOTEON = 30.0f;
+    constexpr unsigned long BASS_MIN_INTERVAL = 2800;
+    constexpr unsigned long BASS_MAX_INTERVAL = 6000;
+}
+
+// =====================================================================
+// Constructor: initialize static AudioConnections here
+// =====================================================================
+
+SoundEngine::SoundEngine()
+    : patchBassOscToEnv_(bassOsc_, bassEnv_),
+      patchBassEnvToLeft_(bassEnv_, 0, leftMixer_, 3),
+      patchBassEnvToRight_(bassEnv_, 0, rightMixer_, 3),
+
+      // NEW: piezo oscillator â†’ envelope
+      p0_o2e_(voices_[0], 0, envelopes_[0], 0),
+      p1_o2e_(voices_[1], 0, envelopes_[1], 0),
+      p2_o2e_(voices_[2], 0, envelopes_[2], 0),
+      p3_o2e_(voices_[3], 0, envelopes_[3], 0),
+      p4_o2e_(voices_[4], 0, envelopes_[4], 0),
+      p5_o2e_(voices_[5], 0, envelopes_[5], 0),
+
+      // REWIRED: envelope â†’ mixer (this was the bug)
+      c_v0_(envelopes_[0], 0, mixerA_, 0),
+      c_v1_(envelopes_[1], 0, mixerA_, 1),
+      c_v2_(envelopes_[2], 0, mixerA_, 2),
+      c_v3_(envelopes_[3], 0, mixerB_, 0),
+      c_v4_(envelopes_[4], 0, mixerB_, 1),
+      c_v5_(envelopes_[5], 0, mixerB_, 2),
+
+      // Pads stay direct to padMixer
+      c_v6_(voices_[6], 0, padMixer_, 0),
+      c_v7_(voices_[7], 0, padMixer_, 1),
+      c_v8_(voices_[8], 0, padMixer_, 2),
+
+      // ... rest of the constructor unchanged ...
+      // Routing mixers â†’ spatial (original patch17, patch18)
+      c_AtoL_(mixerA_, 0, leftMixer_, 0),
+      c_BtoR_(mixerB_, 0, rightMixer_, 0),
+
+      // Pad mixer â†’ both spatial buses
+      c_padToL_(padMixer_, 0, leftMixer_, 2),
+      c_padToR_(padMixer_, 0, rightMixer_, 2),
+
+      // Spatial â†’ filters (original patch23, patch25)
+      c_LtoF_(leftMixer_, 0, filterL_, 0),
+      c_RtoF_(rightMixer_, 0, filterR_, 0),
+
+      // Filters â†’ reverbs (original patch24, patch26)
+      c_FtoRevL_(filterL_, 0, reverbL_, 0),
+      c_RtoRevR_(filterR_, 0, reverbR_, 0),
+
+      // Dry + wet to final (original patch27â€“30)
+      c_LtoFinal_(leftMixer_, 0, finalL_, 0),
+      c_RevLtoFinal_(reverbL_, 0, finalL_, 1),
+      c_RtoFinal_(rightMixer_, 0, finalR_, 0),
+      c_RevRtoFinal_(reverbR_, 0, finalR_, 1),
+
+      // Final â†’ outputs (original patch31â€“34)
+      c_finalLtoOut1a_(finalL_, 0, out1_, 0),
+      c_finalLtoOut1b_(finalL_, 0, out1_, 1),
+      c_finalRtoOut2a_(finalR_, 0, out2_, 0),
+      c_finalRtoOut2b_(finalR_, 0, out2_, 1)
+{
+}
+
+// =====================================================================
+// Utility helpers
+// =====================================================================
+
+float SoundEngine::logLerp(float lo, float hi, float t)
+{
+    if (lo <= 0.0f || hi <= 0.0f || hi == lo)
+        return lo;
+    return lo * powf(hi / lo, t);
+}
+
+float SoundEngine::sensorValue(const SensorSnapshot &s, SensorSource src)
+{
+    switch (src)
+    {
+    case SensorSource::PIEZO_0:
+        return s.piezoValue[0];
+    case SensorSource::PIEZO_1:
+        return s.piezoValue[1];
+    case SensorSource::PIEZO_2:
+        return s.piezoValue[2];
+    case SensorSource::PIEZO_3:
+        return s.piezoValue[3];
+    case SensorSource::PIEZO_4:
+        return s.piezoValue[4];
+    case SensorSource::PIEZO_5:
+        return s.piezoValue[5];
+    case SensorSource::TEMPERATURE:
+        return s.temperature;
+    case SensorSource::HUMIDITY:
+        return s.humidity;
+    case SensorSource::LIGHT:
+        return s.light;
+    }
+    return 0.0f;
+}
+
+bool SoundEngine::sensorTriggered(const SensorSnapshot &s, SensorSource src)
+{
+    switch (src)
+    {
+    case SensorSource::PIEZO_0:
+        return s.piezoTriggered[0];
+    case SensorSource::PIEZO_1:
+        return s.piezoTriggered[1];
+    case SensorSource::PIEZO_2:
+        return s.piezoTriggered[2];
+    case SensorSource::PIEZO_3:
+        return s.piezoTriggered[3];
+    case SensorSource::PIEZO_4:
+        return s.piezoTriggered[4];
+    case SensorSource::PIEZO_5:
+        return s.piezoTriggered[5];
+    default:
+        return false;
+    }
+}
+
+AudioMixer4 &SoundEngine::mixerById(MixerId m)
+{
+    switch (m)
+    {
+    case MixerId::MIXER_LEFT:
+        return mixerA_;
+    case MixerId::MIXER_RIGHT:
+        return mixerB_;
+    case MixerId::MIXER_PAD:
+        return padMixer_;
+    }
+    return mixerA_;
+}
+
+// =====================================================================
+// Waveform and voice setup
+// =====================================================================
+
+void SoundEngine::generateWaveform()
+{
+    for (int i = 0; i < 256; i++)
+    {
+        const float phase = 2.0f * PI * i / 256.0f;
+        float s = 1.00f * sinf(phase) + 0.10f * sinf(2.0f * phase) // was 0.20
+                  + 0.05f * sinf(3.0f * phase)                     // was 0.10
+                  + 0.02f * sinf(4.0f * phase)                     // was 0.04
+                  + 0.01f * sinf(5.0f * phase);                    // was 0.02
+        s /= 1.18f;
+        customWaveform_[i] = (int16_t)(s * 32767.0f);
+    }
+}
+
+void SoundEngine::configureEnvelope(uint8_t v, const InstrumentConfig &cfg)
+{
+    auto &env = envelopes_[v];
+    env.delay(0);
+    env.attack(cfg.attackMs);
+    env.hold(cfg.holdMs);
+    env.decay(cfg.decayMs);
+    env.sustain(cfg.sustain);
+    env.release(cfg.releaseMs);
+    env.releaseNoteOn(cfg.releaseNoteOn);
+}
+
+void SoundEngine::initOscillator(uint8_t v, const InstrumentConfig &cfg)
+{
+    auto &osc = voices_[v];
+    osc.arbitraryWaveform(customWaveform_, 172.0f);
+    osc.begin(cfg.baseAmplitude, cfg.baseFrequency, cfg.waveform);
+}
+
+void SoundEngine::routeVoice(uint8_t v, const InstrumentConfig &cfg)
+{
+    const float gain = (cfg.kind == InstrumentKind::CONTINUOUS) ? PAD_GAIN : VOICE_GAIN;
+    mixerById(cfg.mixer).gain(cfg.mixerSlot, gain);
+    // Note: AudioConnection was created in the constructor initializer list.
+}
+
+// =====================================================================
+// Bass (from original sound.cpp)
+// =====================================================================
+
+void SoundEngine::setTemperature(float tempC)
+{
+    if (!isfinite(tempC))
+        return;
+    bassTempC_ = constrain(tempC, 0.0f, 40.0f);
+}
+
+float SoundEngine::bassFrequencyFor(float tempC)
+{
+    if (tempC < 8.0f)
+        return 110.00f; // A2
+    if (tempC < 16.0f)
+        return 138.59f; // C#3
+    if (tempC < 24.0f)
+        return 164.81f; // E3
+    if (tempC < 32.0f)
+        return 220.00f; // A3
+    return 277.18f;     // C#4
+}
+
+void SoundEngine::triggerBass()
+{
+    const float freq = bassFrequencyFor(bassTempC_);
+    const float ampVar = random(75, 101) / 100.0f;
+    bassOsc_.frequency(freq);
+    bassOsc_.amplitude(BASS_AMPLITUDE * ampVar);
+    bassEnv_.noteOn();
+}
+
+void SoundEngine::updateBass()
+{
+    const uint32_t now = millis();
+    if (now - lastBassMs_ < bassInterval_)
+        return;
+    lastBassMs_ = now;
+
+    const float tempRatio = bassTempC_ / 40.0f;
+    const float baseInterval = (float)BASS_MAX_INTERVAL -
+                               tempRatio * (float)(BASS_MAX_INTERVAL - BASS_MIN_INTERVAL);
+    const float timingVar = random(75, 126) / 100.0f;
+    bassInterval_ = (uint32_t)(baseInterval * timingVar);
+
+    if (random(0, 100) < 25)
+        return; // skip 25% of triggers
+    triggerBass();
+}
+
+// =====================================================================
+// Initialization
+// =====================================================================
+
+void SoundEngine::begin()
+{
+    AudioMemory(120); // matches original exactly
+
+    generateWaveform();
+
+    // ---- Configure each instrument voice ----
+    for (int i = 0; i < NUM_INSTRUMENTS; i++)
+    {
+        const auto &cfg = INSTRUMENTS[i];
+        if (cfg.voiceIndex >= MAX_VOICES)
+            continue;
+        initOscillator(cfg.voiceIndex, cfg);
+        configureEnvelope(cfg.voiceIndex, cfg);
+        routeVoice(cfg.voiceIndex, cfg);
+
+        auto &st = contState_[cfg.voiceIndex];
+        st.smoothedFreq = cfg.baseFrequency;
+        if (cfg.kind == InstrumentKind::CONTINUOUS)
+        {
+            // Start at midpoint of modulation range so first update is audible
+            st.smoothedAmp = 0.5f * (cfg.amplitudeLow + cfg.amplitudeHigh);
+            voices_[cfg.voiceIndex].amplitude(st.smoothedAmp);
+        }
+    }
+
+    // ---- Bass setup (from original sound.cpp) ----
+    bassOsc_.arbitraryWaveform(customWaveform_, 172.0f);
+    bassOsc_.begin(BASS_AMPLITUDE, 164.81f, WAVEFORM_TRIANGLE);
+    bassEnv_.delay(0);
+    bassEnv_.attack(BASS_ATTACK_MS);
+    bassEnv_.hold(BASS_HOLD_MS);
+    bassEnv_.decay(BASS_DECAY_MS);
+    bassEnv_.sustain(0.0f);
+    bassEnv_.release(BASS_RELEASE_MS);
+    bassEnv_.releaseNoteOn(BASS_RELEASE_NOTEON);
+
+    leftMixer_.gain(3, BASS_GAIN);
+    rightMixer_.gain(3, BASS_GAIN);
+
+    lastBassMs_ = millis();
+    bassInterval_ = 4000;
+
+    // ---- Routing gains ----
+    leftMixer_.gain(0, 1.0f);  // from mixerA
+    rightMixer_.gain(0, 1.0f); // from mixerB
+    leftMixer_.gain(2, 1.0f);  // from padMixer
+    rightMixer_.gain(2, 1.0f); // from padMixer
+    leftMixer_.gain(1, 0.0f);  // unused
+    rightMixer_.gain(1, 0.0f); // unused
+
+    // ---- Filters and reverb ----
+    setFilter(FILTER_CUTOFF, FILTER_Q);
+    setReverb(REVERB_ROOM, REVERB_DAMP);
+    setMasterVolume(MASTER_VOLUME);
+
+    // ---- Hold all pads open ----
+    for (int i = 0; i < NUM_INSTRUMENTS; i++)
+    {
+        const auto &cfg = INSTRUMENTS[i];
+        if (cfg.kind == InstrumentKind::CONTINUOUS && cfg.voiceIndex < MAX_VOICES)
+        {
+            envelopes_[cfg.voiceIndex].noteOn();
+        }
+    }
+}
+
+// =====================================================================
+// Main update: turn snapshot into sound
+// =====================================================================
+
+void SoundEngine::processSnapshot(const SensorSnapshot &snap)
+{
+    updateBass();
+
+    for (int i = 0; i < NUM_INSTRUMENTS; i++)
+    {
+        const auto &cfg = INSTRUMENTS[i];
+        const uint8_t v = cfg.voiceIndex;
+        if (v >= MAX_VOICES)
+            continue;
+
+        if (cfg.kind == InstrumentKind::TRIGGER)
+        {
+            if (sensorTriggered(snap, cfg.source))
+            {
+                envelopes_[v].noteOn();
+            }
+        }
+        else
+        { // CONTINUOUS
+            const float x = sensorValue(snap, cfg.source);
+            auto &st = contState_[v];
+
+            const float targetAmp = cfg.amplitudeLow + x * (cfg.amplitudeHigh - cfg.amplitudeLow);
+            st.smoothedAmp += (targetAmp - st.smoothedAmp) * cfg.smoothingAlpha;
+            voices_[v].amplitude(st.smoothedAmp);
+
+            const float targetFreq = logLerp(cfg.frequencyLow, cfg.frequencyHigh, x);
+            st.smoothedFreq += (targetFreq - st.smoothedFreq) * cfg.smoothingAlpha;
+            voices_[v].frequency(st.smoothedFreq);
+        }
+    }
+}
+
+// =====================================================================
+// Master controls
+// =====================================================================
+
+void SoundEngine::setMasterVolume(float v)
+{
+    v = constrain(v, 0.0f, 1.0f);
+    finalL_.gain(0, DRY_GAIN * v);
+    finalL_.gain(1, WET_GAIN * v);
+    finalL_.gain(2, 0.0f);
+    finalL_.gain(3, 0.0f);
+    finalR_.gain(0, DRY_GAIN * v);
+    finalR_.gain(1, WET_GAIN * v);
+    finalR_.gain(2, 0.0f);
+    finalR_.gain(3, 0.0f);
+}
+
+void SoundEngine::setReverb(float roomSize, float damping)
+{
+    roomSize = constrain(roomSize, 0.0f, 1.0f);
+    damping = constrain(damping, 0.0f, 1.0f);
+    reverbL_.roomsize(roomSize);
+    reverbL_.damping(damping);
+    reverbR_.roomsize(roomSize);
+    reverbR_.damping(damping);
+}
+
+void SoundEngine::setFilter(float cutoff, float resonance)
+{
+    cutoff = constrain(cutoff, 100.0f, 15000.0f);
+    resonance = constrain(resonance, 0.5f, 5.0f);
+    filterL_.setLowpass(0, cutoff, resonance);
+    filterR_.setLowpass(0, cutoff, resonance);
+}
+
+// =====================================================================
+// Speaker test (call from setup(), not loop())
+// =====================================================================
+
+void SoundEngine::testSpeakers(uint8_t which, float freq, float amp)
+{
+    // NOTE: This replaces the normal audio path with a raw tone.
+    // Use it as the very first thing after AudioMemory, before begin().
+    // For which: 0 = speaker 1 only, 1 = speaker 2 only, 2 = both.
+    static AudioConnection *t1a = nullptr;
+    static AudioConnection *t1b = nullptr;
+    static AudioConnection *t2a = nullptr;
+    static AudioConnection *t2b = nullptr;
+
+    if (t1a)
+    {
+        delete t1a;
+        t1a = nullptr;
+    }
+    if (t1b)
+    {
+        delete t1b;
+        t1b = nullptr;
+    }
+    if (t2a)
+    {
+        delete t2a;
+        t2a = nullptr;
+    }
+    if (t2b)
+    {
+        delete t2b;
+        t2b = nullptr;
+    }
+
+    testOsc_.begin(amp, freq, WAVEFORM_SINE);
+
+    if (which == 0 || which == 2)
+    {
+        t1a = new AudioConnection(testOsc_, 0, out1_, 0);
+        t1b = new AudioConnection(testOsc_, 0, out1_, 1);
+    }
+    if (which == 1 || which == 2)
+    {
+        t2a = new AudioConnection(testOsc_, 0, out2_, 0);
+        t2b = new AudioConnection(testOsc_, 0, out2_, 1);
+    }
+}
+
+--- FILE: C:\Users\richa\Desktop\UNI\RISD\fall26\human_mind\rain_synthesizer\deprecated\sound_engine.h ---
+
+#pragma once
+#include <Audio.h>
+#include "instruments.h"
+#include "sensors.h"
+
+constexpr int MAX_VOICES = 12;
+
+class SoundEngine
+{
+public:
+    SoundEngine();
+
+    void begin();
+    void processSnapshot(const SensorSnapshot &snap);
+
+    void setTemperature(float tempC);
+    void setMasterVolume(float v);
+    void setReverb(float roomSize, float damping);
+    void setFilter(float cutoff, float resonance);
+
+    // Diagnostic: play a tone on speaker 1 (which=0), 2 (which=1), or both (2)
+    // Call once in setup() before engine.begin() for a pure-tone test.
+    void testSpeakers(uint8_t which, float freq = 440.0f, float amp = 0.3f);
+
+private:
+    // ----- Voices -----
+    AudioSynthWaveform voices_[MAX_VOICES];
+    AudioEffectEnvelope envelopes_[MAX_VOICES];
+
+    // ----- Bass (from original sound.cpp) -----
+    AudioSynthWaveform bassOsc_;
+    AudioEffectEnvelope bassEnv_;
+    AudioConnection patchBassOscToEnv_;
+    AudioConnection patchBassEnvToLeft_;
+    AudioConnection patchBassEnvToRight_;
+
+    float bassTempC_ = 20.0f;
+    uint32_t lastBassMs_ = 0;
+    uint32_t bassInterval_ = 4000;
+
+    void updateBass();
+    float bassFrequencyFor(float tempC);
+    void triggerBass();
+
+    // ----- Routing mixers -----
+    AudioMixer4 mixerA_;     // left primary
+    AudioMixer4 mixerB_;     // right primary
+    AudioMixer4 padMixer_;   // centered ambient
+    AudioMixer4 leftMixer_;  // final left bus
+    AudioMixer4 rightMixer_; // final right bus
+
+    // ----- Per-speaker post processing -----
+    AudioFilterBiquad filterL_, filterR_;
+    AudioEffectFreeverb reverbL_, reverbR_;
+    AudioMixer4 finalL_, finalR_;
+
+    // ----- Outputs -----
+    AudioOutputI2S out1_;  // speaker 1 (pins 7, 20, 21)
+    AudioOutputI2S2 out2_; // speaker 2 (pins 2, 3, 4)
+
+    // ----- Custom waveform -----
+    int16_t customWaveform_[256];
+
+    // ----- Continuous-instrument smoothed state -----
+    struct ContinuousState
+    {
+        float smoothedAmp = 0.0f;
+        float smoothedFreq = 440.0f;
+    } contState_[MAX_VOICES];
+
+    // ----- Helpers -----
+    void generateWaveform();
+    void configureEnvelope(uint8_t v, const InstrumentConfig &cfg);
+    void initOscillator(uint8_t v, const InstrumentConfig &cfg);
+    void routeVoice(uint8_t v, const InstrumentConfig &cfg);
+    AudioMixer4 &mixerById(MixerId m);
+
+    static float sensorValue(const SensorSnapshot &s, SensorSource src);
+    static bool sensorTriggered(const SensorSnapshot &s, SensorSource src);
+    static float logLerp(float lo, float hi, float t);
+
+    // ----- Static connection list (mirrors original sound.cpp) -----
+    // ----- Static connection list (mirrors original sound.cpp) -----
+    // NEW: piezo osc â†’ env (must be declared AFTER voices_/envelopes_)
+    AudioConnection p0_o2e_, p1_o2e_, p2_o2e_;
+    AudioConnection p3_o2e_, p4_o2e_, p5_o2e_;
+    // REWIRED: piezo env â†’ mixer (was osc â†’ mixer - BUG)
+    AudioConnection c_v0_, c_v1_, c_v2_, c_v3_, c_v4_, c_v5_;
+    // Pads stay direct (osc â†’ padMixer)
+    AudioConnection c_v6_, c_v7_, c_v8_;
+    // Piezo primary mixers â†’ spatial
+    AudioConnection c_AtoL_, c_BtoR_;
+    // Pad mixer â†’ both spatial
+    AudioConnection c_padToL_, c_padToR_;
+    // Spatial â†’ filter
+    AudioConnection c_LtoF_, c_RtoF_;
+    // Filter â†’ reverb
+    AudioConnection c_FtoRevL_, c_RtoRevR_;
+    // Spatial â†’ final dry, reverb â†’ final wet
+    AudioConnection c_LtoFinal_, c_RevLtoFinal_;
+    AudioConnection c_RtoFinal_, c_RevRtoFinal_;
+    // Final â†’ outputs
+    AudioConnection c_finalLtoOut1a_, c_finalLtoOut1b_;
+    AudioConnection c_finalRtoOut2a_, c_finalRtoOut2b_;
+
+    // Test tone oscillator (for testSpeakers)
+    AudioSynthWaveform testOsc_;
+};
+
+--- FILE: C:\Users\richa\Desktop\UNI\RISD\fall26\human_mind\rain_synthesizer\scripts\sim\sim_bridge.cpp ---
+
+#include "../src/music_core.h"
+
+#ifdef _WIN32
+#define EXPORT extern "C" __declspec(dllexport)
+#else
+#define EXPORT extern "C"
+#endif
+
+static RainMusicCore g_core;
+
+EXPORT void sim_init()
+{
+    g_core.reset();
+}
+
+EXPORT void sim_set_preset(int32_t preset)
+{
+    g_core.setPreset(preset);
+}
+
+EXPORT void sim_update(const SensorSnapshot *in, AudioControlFrame *out)
+{
+    if (!in || !out)
+        return;
+    g_core.update(*in, *out);
+}
+
+--- FILE: C:\Users\richa\Desktop\UNI\RISD\fall26\human_mind\rain_synthesizer\scripts\src\config.h ---
+
+#pragma once
+#include <Arduino.h>
+
+namespace Config
+{
+
+    constexpr uint8_t NUM_PIEZOS = 8;
+
+    // Matches schematic_draft.kicad_sch (avoids I2C pins 18/19 and I2S pins 2,3,4,7,8,20,21)
+    constexpr uint8_t PIEZO_PINS[NUM_PIEZOS] = {14, 15, 16, 17, 22, 23, 24, 25};
+
+    // Set to true for op-amp analog outputs (recommended); false for digital comparator inputs
+    constexpr bool PIEZO_MODE_ANALOG = true;
+
+    // Analog piezo detection tuning (12-bit ADC: 0..4095, resting VBIAS ~ 2048)
+    constexpr int16_t PIEZO_TRIGGER_DELTA = 45;   // Deviation from baseline (~36 mV) to detect light drops
+    constexpr int16_t PIEZO_MAX_DELTA = 1200;     // Deviation mapped to full velocity (1.0)
+    constexpr uint32_t PIEZO_PEAK_WINDOW_MS = 4;  // Window to capture peak velocity & resolve rib crosstalk
+    constexpr uint32_t PIEZO_RETRIGGER_MS = 90;   // Per-sector lockout to prevent double triggers
+    constexpr bool SUPPRESS_RIB_CROSSTALK = true; // Only fire strongest sector if multiple trigger within 4 ms
+
+    // Environmental sensor polling
+    constexpr uint32_t ENV_INTERVAL_MS = 500; // 2 Hz I2C polling (non-intrusive)
+    constexpr float TEMP_MIN_C = 0.0f;
+    constexpr float TEMP_MAX_C = 35.0f;
+    constexpr float HUM_MIN_PCT = 20.0f;
+    constexpr float HUM_MAX_PCT = 100.0f;
+    constexpr float LUX_MIN = 1.0f;
+    constexpr float LUX_MAX = 5000.0f;
+
+    // Master audio
+    constexpr float DEFAULT_MASTER_VOLUME = 0.85f;
+    constexpr uint8_t DEFAULT_PRESET_INDEX = 0; // 0: Lo-Fi Rhodes, 1: Warm Kalimba, 2: Soft Rain Chimes
+
+} // namespace Config
+
+--- FILE: C:\Users\richa\Desktop\UNI\RISD\fall26\human_mind\rain_synthesizer\scripts\src\instruments.cpp ---
+
+#include "instruments.h"
+#include "music_theory.h"
+#include <math.h>
+
+const InstrumentPreset PRESETS[] = {
+    // 0: Lo-Fi Rhodes â€” warm electric piano tones with gentle bell overtones
+    {
+        "Lo-Fi Rhodes",
+        {WAVEFORM_ARBITRARY, 6.0f, 8.0f, 1400.0f, 350.0f, 0.012f, 35.0f, 0.55f},
+        {WAVEFORM_TRIANGLE, 0.0035f, 0.28f, 0.45f, 0.32f, 3500, 6500},
+        850.0f,
+        3200.0f,
+        0.55f,
+        0.88f,
+        0.22f,
+        0.48f},
+    // 1: Warm Kalimba â€” woody, organic plucks with tighter decay
+    {
+        "Warm Kalimba",
+        {WAVEFORM_TRIANGLE, 3.0f, 4.0f, 750.0f, 200.0f, 0.025f, 25.0f, 0.62f},
+        {WAVEFORM_SINE, 0.0025f, 0.24f, 0.40f, 0.30f, 4000, 7500},
+        1000.0f,
+        4200.0f,
+        0.45f,
+        0.80f,
+        0.18f,
+        0.40f},
+    // 2: Soft Rain Chimes â€” airy, shimmering pure tones with long ambient tail
+    {
+        "Soft Rain Chimes",
+        {WAVEFORM_SINE, 12.0f, 10.0f, 2200.0f, 600.0f, 0.005f, 50.0f, 0.50f},
+        {WAVEFORM_SINE, 0.0045f, 0.32f, 0.50f, 0.25f, 4500, 8500},
+        1200.0f,
+        5000.0f,
+        0.65f,
+        0.94f,
+        0.30f,
+        0.58f}};
+
+const uint8_t NUM_PRESETS = sizeof(PRESETS) / sizeof(PRESETS[0]);
+
+void InstrumentMapper::setPreset(uint8_t index)
+{
+    if (index < NUM_PRESETS)
+    {
+        presetIdx_ = index;
+    }
+}
+
+MusicFrame InstrumentMapper::map(const SensorSnapshot &snap, uint32_t nowMs)
+{
+    MusicFrame f{};
+    const auto &p = PRESETS[presetIdx_];
+    const auto &voicing = Music::VOICINGS[Music::voicingForTemperature(snap.temperatureC)];
+
+    // 1. Raindrop sectors -> pentatonic/maj7 notes with velocity scaling
+    for (uint8_t i = 0; i < Config::NUM_PIEZOS; ++i)
+    {
+        f.triggerVoice[i] = snap.piezoTriggered[i];
+        f.voiceFreq[i] = voicing.rainScale[i];
+        f.voiceAmp[i] = p.rain.gain * snap.piezoVelocity[i];
+    }
+
+    // 2. Ambient chord pad (harmonically locked to current voicing, auto-ducks in heavy rain)
+    for (uint8_t c = 0; c < 3; ++c)
+    {
+        f.padFreq[c] = voicing.padFreqs[c];
+    }
+    const float duck = 1.0f - (p.ambient.duckDepth * snap.rainDensity);
+    f.padLevel = p.ambient.baseGain * duck;
+
+    // 3. Breathing ambient bass pulse (temperature sets pacing)
+    if (nowMs - lastBassMs_ >= nextBassIntervalMs_)
+    {
+        lastBassMs_ = nowMs;
+        const float baseMs = p.ambient.bassMaxMs -
+                             snap.temperature * (p.ambient.bassMaxMs - p.ambient.bassMinMs);
+        nextBassIntervalMs_ = (uint32_t)(baseMs * (random(80, 121) / 100.0f));
+
+        // 80% chance to breathe a note so it feels organic
+        if (random(0, 100) < 80)
+        {
+            f.triggerBass = true;
+            f.bassFreq = voicing.bassFreq;
+            f.bassAmp = p.ambient.bassGain * (random(80, 101) / 100.0f);
+        }
+    }
+
+    // 4. Light -> Log-scaled master low-pass filter cutoff (warm dark -> airy bright)
+    f.filterCutoffHz = p.filterMinHz * powf(p.filterMaxHz / p.filterMinHz, snap.light);
+
+    // 5. Humidity -> Stereo reverb depth & wet mix
+    f.reverbRoom = p.reverbMinRoom + snap.humidity * (p.reverbMaxRoom - p.reverbMinRoom);
+    f.reverbWet = p.reverbWetMin + snap.humidity * (p.reverbWetMax - p.reverbWetMin);
+
+    return f;
+}
+
+--- FILE: C:\Users\richa\Desktop\UNI\RISD\fall26\human_mind\rain_synthesizer\scripts\src\instruments.h ---
+
+#pragma once
+#include <Arduino.h>
+#include <Audio.h>
+#include "config.h"
+#include "sensors.h"
+
+struct RainVoiceSpec
+{
+    uint16_t waveform; // WAVEFORM_SINE, WAVEFORM_TRIANGLE, WAVEFORM_ARBITRARY
+    float attackMs;
+    float holdMs;
+    float decayMs;
+    float releaseMs;
+    float pitchSweepRatio; // Subtle attack pitch bend (e.g., 0.015 = +1.5% pluck transient)
+    float pitchSweepMs;
+    float gain; // Per-voice mix level (0.0 .. 1.0)
+};
+
+struct AmbientPadSpec
+{
+    uint16_t waveform;
+    float detuneRatio; // Subtle chorus detune (e.g., 0.004 = Â±0.4%)
+    float baseGain;    // Resting pad level during dry lulls
+    float duckDepth;   // How much rain ducks the pad (0.0 .. 0.8)
+    float bassGain;
+    uint32_t bassMinMs;
+    uint32_t bassMaxMs;
+};
+
+struct InstrumentPreset
+{
+    const char *name;
+    RainVoiceSpec rain;
+    AmbientPadSpec ambient;
+    float filterMinHz;   // Dark/evening cutoff
+    float filterMaxHz;   // Bright overcast cutoff
+    float reverbMinRoom; // Low humidity
+    float reverbMaxRoom; // High humidity
+    float reverbWetMin;
+    float reverbWetMax;
+};
+
+// Output frame passed from InstrumentMapper -> SoundEngine
+struct MusicFrame
+{
+    bool triggerVoice[Config::NUM_PIEZOS];
+    float voiceFreq[Config::NUM_PIEZOS];
+    float voiceAmp[Config::NUM_PIEZOS];
+
+    float padFreq[3];
+    float padLevel; // Auto-ducked ambient bed level
+
+    bool triggerBass;
+    float bassFreq;
+    float bassAmp;
+
+    float filterCutoffHz; // Light -> master low-pass cutoff
+    float reverbRoom;     // Humidity -> reverb room size
+    float reverbWet;      // Humidity -> dry/wet mix
+};
+
+extern const InstrumentPreset PRESETS[];
+extern const uint8_t NUM_PRESETS;
+
+class InstrumentMapper
+{
+public:
+    void setPreset(uint8_t index);
+    uint8_t presetIndex() const { return presetIdx_; }
+    const InstrumentPreset &preset() const { return PRESETS[presetIdx_]; }
+
+    // Transforms SensorSnapshot into a MusicFrame for SoundEngine
+    MusicFrame map(const SensorSnapshot &snap, uint32_t nowMs);
+
+private:
+    uint8_t presetIdx_ = Config::DEFAULT_PRESET_INDEX;
+    uint32_t lastBassMs_ = 0;
+    uint32_t nextBassIntervalMs_ = 4500;
+};
+
+--- FILE: C:\Users\richa\Desktop\UNI\RISD\fall26\human_mind\rain_synthesizer\scripts\src\main.cpp ---
+
+#include <Arduino.h>
+#include "config.h"
+#include "sensors.h"
+#include "instruments.h"
+#include "sound_engine.h"
+
+namespace
+{
+    SensorHub sensors;
+    InstrumentMapper mapper;
+    SoundEngine engine;
+
+    bool piezoMonitorMode = false;
+    bool deskRainSim = false;
+    uint32_t lastPrintMs = 0;
+    uint32_t nextSimDropMs = 0;
+
+    void handleSerialCommands(uint32_t now)
+    {
+        while (Serial.available())
+        {
+            const char cmd = Serial.read();
+            if (cmd >= '1' && cmd < ('1' + NUM_PRESETS))
+            {
+                mapper.setPreset(cmd - '1');
+                engine.applyPreset(mapper.preset());
+                Serial.print(F("[Preset] "));
+                Serial.println(mapper.preset().name);
+            }
+            else if (cmd == 't' || cmd == 'T')
+            {
+                engine.playSpeakerTest();
+            }
+            else if (cmd == 'p' || cmd == 'P')
+            {
+                piezoMonitorMode = !piezoMonitorMode;
+                Serial.println(piezoMonitorMode ? F("[Monitor] Piezo ADC ON") : F("[Monitor] Piezo ADC OFF"));
+            }
+            else if (cmd == 'c' || cmd == 'C')
+            {
+                sensors.recalibrateBaselines();
+                Serial.println(F("[Calibrate] Baselines reset"));
+            }
+            else if (cmd == 'r' || cmd == 'R')
+            {
+                deskRainSim = !deskRainSim;
+                Serial.println(deskRainSim ? F("[Sim] Desk rain ON") : F("[Sim] Desk rain OFF"));
+            }
+        }
+
+        if (deskRainSim && now >= nextSimDropMs)
+        {
+            nextSimDropMs = now + random(250, 1200);
+            sensors.injectTestHit(random(0, Config::NUM_PIEZOS), random(35, 95) / 100.0f);
+        }
+    }
+} // namespace
+
+void setup()
+{
+    Serial.begin(115200);
+    while (!Serial && millis() < 2500)
+    {
+    }
+
+    sensors.begin();
+    mapper.setPreset(Config::DEFAULT_PRESET_INDEX);
+    engine.begin(mapper.preset());
+
+    Serial.println(F("=== Rain Synthesizer Ready ==="));
+    Serial.println(sensors.temperatureOk() ? F("SHT31: OK") : F("SHT31: N/A (using default 16C/78%)"));
+    Serial.println(sensors.lightOk() ? F("VEML7700: OK") : F("VEML7700: N/A (using default 180 lux)"));
+    Serial.println(F("Keys: [1-3] Presets | [t] L/R Speaker Test | [p] Piezo Monitor | [c] Calibrate | [r] Desk Rain Sim"));
+
+    engine.playSpeakerTest();
+}
+
+void loop()
+{
+    const uint32_t now = millis();
+    sensors.update();
+    handleSerialCommands(now);
+
+    const auto &snap = sensors.snapshot();
+    const MusicFrame frame = mapper.map(snap, now);
+    engine.process(frame, now);
+
+    if (piezoMonitorMode && (now - lastPrintMs >= 100))
+    {
+        lastPrintMs = now;
+        for (uint8_t i = 0; i < Config::NUM_PIEZOS; ++i)
+        {
+            Serial.print('P');
+            Serial.print(i + 1);
+            Serial.print(':');
+            Serial.print(snap.piezoRawDelta[i]);
+            Serial.print('\t');
+        }
+        Serial.println();
+    }
+    else if (!piezoMonitorMode && (now - lastPrintMs >= 2000))
+    {
+        lastPrintMs = now;
+        Serial.print(F("Preset="));
+        Serial.print(mapper.preset().name);
+        Serial.print(F(" | T="));
+        Serial.print(snap.temperatureC, 1);
+        Serial.print(F("C"));
+        Serial.print(F(" H="));
+        Serial.print(snap.humidityPct, 0);
+        Serial.print(F("%"));
+        Serial.print(F(" L="));
+        Serial.print(snap.lightLux, 0);
+        Serial.print(F("lux"));
+        Serial.print(F(" | Rain="));
+        Serial.print(snap.rainDensity, 2);
+        Serial.print(F(" | AudioMemMax="));
+        Serial.println(AudioMemoryUsageMax());
+    }
+}
+
+--- FILE: C:\Users\richa\Desktop\UNI\RISD\fall26\human_mind\rain_synthesizer\scripts\src\music_core.h ---
+
+#pragma once
+#include <stdint.h>
+#include <math.h>
+
+static constexpr int NUM_PIEZOS = 8;
+static constexpr int NUM_PAD_VOICES = 3;
+
+enum PresetId : int32_t
+{
+    PRESET_LOFI_RHODES = 0,
+    PRESET_WARM_KALIMBA = 1,
+    PRESET_RAIN_CHIMES = 2,
+    PRESET_COUNT = 3
+};
+
+enum WaveformType : int32_t
+{
+    WAVE_SINE = 0,
+    WAVE_TRIANGLE = 1,
+    WAVE_RHODES = 2,
+    WAVE_BELL = 3
+};
+
+struct SensorSnapshot
+{
+    float piezoVelocity[NUM_PIEZOS]; // 0.0 if idle, 0.05..1.0 on trigger
+    float temperatureC;              // 0..40 C
+    float humidityPct;               // 0..100 %
+    float lightLux;                  // 0..10000 lux
+    float dtSec;                     // seconds since last update
+};
+
+struct VoiceTrigger
+{
+    int32_t trigger; // 1 = trigger now, 0 = none
+    float frequencyHz;
+    float velocity;   // 0..1
+    float pan;        // -1.0 (left) .. +1.0 (right)
+    int32_t waveform; // WaveformType
+    float attackMs;
+    float decayMs;
+};
+
+struct AudioControlFrame
+{
+    VoiceTrigger drops[NUM_PIEZOS];
+
+    // Continuous 3-voice ambient chord pad
+    float padFreqHz[NUM_PAD_VOICES];
+    float padAmp; // auto-ducks in heavy rain
+
+    // Breathing sub-bass
+    int32_t bassTrigger;
+    float bassFreqHz;
+    float bassAmp;
+
+    // Master FX targets
+    float filterCutoffHz; // controlled by Light
+    float reverbRoom;     // controlled by Humidity
+    float reverbWet;      // 0..0.6
+
+    // Telemetry
+    float rainDensity;  // smoothed drops/sec
+    int32_t chordIndex; // 0..3
+};
+
+class RainMusicCore
+{
+public:
+    RainMusicCore() { reset(); }
+
+    void reset()
+    {
+        preset_ = PRESET_LOFI_RHODES;
+        rainDensity_ = 0.0f;
+        chordTimer_ = 0.0f;
+        bassTimer_ = 0.0f;
+        chordIdx_ = 0;
+        smoothCutoff_ = 1600.0f;
+        smoothRoom_ = 0.65f;
+        smoothPadAmp_ = 0.28f;
+    }
+
+    void setPreset(int32_t p)
+    {
+        if (p >= 0 && p < PRESET_COUNT)
+            preset_ = p;
+    }
+
+    int32_t getPreset() const { return preset_; }
+
+    void update(const SensorSnapshot &in, AudioControlFrame &out)
+    {
+        const float dt = (in.dtSec > 0.0f && in.dtSec < 1.0f) ? in.dtSec : 0.01f;
+
+        // 1. Rolling rain density (drops/sec, ~3s decay)
+        float hitsThisFrame = 0.0f;
+        for (int i = 0; i < NUM_PIEZOS; ++i)
+        {
+            if (in.piezoVelocity[i] > 0.0f)
+                hitsThisFrame += 1.0f;
+        }
+        rainDensity_ = rainDensity_ * expf(-dt / 3.0f) + hitsThisFrame / 3.0f;
+
+        // 2. Slow chord progression (every 8s)
+        // Warm (>= 18 C): Fmaj7 -> G6 -> Em7 -> Am9
+        // Cool (<  18 C): Dm9   -> Bbmaj7 -> Gm7 -> A7sus4
+        const bool warmMood = (in.temperatureC >= 18.0f);
+        chordTimer_ += dt;
+        if (chordTimer_ >= 8.0f)
+        {
+            chordTimer_ -= 8.0f;
+            chordIdx_ = (chordIdx_ + 1) % 4;
+        }
+
+        static const float WARM_PADS[4][3] = {
+            {174.61f, 220.00f, 329.63f},
+            {196.00f, 246.94f, 329.63f},
+            {164.81f, 246.94f, 293.66f},
+            {220.00f, 261.63f, 329.63f}};
+        static const float WARM_BASS[4] = {87.31f, 98.00f, 82.41f, 110.00f};
+
+        static const float COOL_PADS[4][3] = {
+            {146.83f, 220.00f, 329.63f},
+            {116.54f, 174.61f, 220.00f},
+            {196.00f, 233.08f, 293.66f},
+            {110.00f, 164.81f, 293.66f}};
+        static const float COOL_BASS[4] = {73.42f, 116.54f, 98.00f, 110.00f};
+
+        static const float WARM_SCALE[8] = {
+            261.63f, 293.66f, 329.63f, 392.00f, 440.00f, 523.25f, 587.33f, 659.25f};
+        static const float COOL_SCALE[8] = {
+            220.00f, 261.63f, 293.66f, 329.63f, 349.23f, 440.00f, 523.25f, 587.33f};
+        static const float SECTOR_PAN[8] = {
+            -0.85f, -0.60f, -0.35f, -0.10f, 0.10f, 0.35f, 0.60f, 0.85f};
+
+        // Preset timbre settings
+        int32_t wave = WAVE_RHODES;
+        float attackMs = 8.0f, decayMs = 1100.0f, octaveMult = 1.0f;
+        if (preset_ == PRESET_WARM_KALIMBA)
+        {
+            wave = WAVE_TRIANGLE;
+            attackMs = 3.0f;
+            decayMs = 650.0f;
+        }
+        else if (preset_ == PRESET_RAIN_CHIMES)
+        {
+            wave = WAVE_BELL;
+            attackMs = 12.0f;
+            decayMs = 1800.0f;
+            octaveMult = 2.0f;
+        }
+
+        // 3. Process 8 piezo triggers
+        for (int i = 0; i < NUM_PIEZOS; ++i)
+        {
+            float vel = in.piezoVelocity[i];
+            out.drops[i].pan = SECTOR_PAN[i];
+            out.drops[i].waveform = wave;
+            out.drops[i].attackMs = attackMs;
+            out.drops[i].decayMs = decayMs;
+            if (vel > 0.0f)
+            {
+                out.drops[i].trigger = 1;
+                out.drops[i].frequencyHz = (warmMood ? WARM_SCALE[i] : COOL_SCALE[i]) * octaveMult;
+                out.drops[i].velocity = clampf(vel, 0.05f, 1.0f);
+            }
+            else
+            {
+                out.drops[i].trigger = 0;
+                out.drops[i].frequencyHz = 0.0f;
+                out.drops[i].velocity = 0.0f;
+            }
+        }
+
+        // 4. Ambient chord pad (auto-ducks during heavier rain)
+        for (int v = 0; v < NUM_PAD_VOICES; ++v)
+        {
+            out.padFreqHz[v] = warmMood ? WARM_PADS[chordIdx_][v] : COOL_PADS[chordIdx_][v];
+        }
+        float duck = clampf(rainDensity_ / 8.0f, 0.0f, 1.0f);
+        float targetPadAmp = 0.32f - 0.16f * duck;
+        smoothPadAmp_ += (targetPadAmp - smoothPadAmp_) * clampf(dt * 1.5f, 0.0f, 1.0f);
+        out.padAmp = smoothPadAmp_;
+
+        // 5. Breathing sub-bass (every 4s)
+        bassTimer_ += dt;
+        if (bassTimer_ >= 4.0f)
+        {
+            bassTimer_ -= 4.0f;
+            out.bassTrigger = 1;
+        }
+        else
+        {
+            out.bassTrigger = 0;
+        }
+        out.bassFreqHz = warmMood ? WARM_BASS[chordIdx_] : COOL_BASS[chordIdx_];
+        out.bassAmp = 0.35f;
+
+        // 6. Light (log scale) -> Master LPF cutoff (800..3800 Hz)
+        float luxClamped = clampf(in.lightLux, 1.0f, 5000.0f);
+        float luxNorm = log10f(luxClamped) / log10f(5000.0f);
+        float targetCutoff = 800.0f + luxNorm * 3000.0f;
+        smoothCutoff_ += (targetCutoff - smoothCutoff_) * clampf(dt * 2.5f, 0.0f, 1.0f);
+        out.filterCutoffHz = smoothCutoff_;
+
+        // 7. Humidity -> Reverb room size & wet mix
+        float humNorm = clampf(in.humidityPct / 100.0f, 0.0f, 1.0f);
+        float targetRoom = 0.35f + 0.55f * humNorm;
+        smoothRoom_ += (targetRoom - smoothRoom_) * clampf(dt * 2.0f, 0.0f, 1.0f);
+        out.reverbRoom = smoothRoom_;
+        out.reverbWet = 0.15f + 0.35f * humNorm;
+
+        out.rainDensity = rainDensity_;
+        out.chordIndex = chordIdx_;
+    }
+
+private:
+    static float clampf(float v, float lo, float hi)
+    {
+        return v < lo ? lo : (v > hi ? hi : v);
+    }
+
+    int32_t preset_;
+    float rainDensity_;
+    float chordTimer_;
+    float bassTimer_;
+    int32_t chordIdx_;
+    float smoothCutoff_;
+    float smoothRoom_;
+    float smoothPadAmp_;
+};
+
+--- FILE: C:\Users\richa\Desktop\UNI\RISD\fall26\human_mind\rain_synthesizer\scripts\src\music_theory.h ---
+
+#pragma once
+#include <Arduino.h>
+
+namespace Music
+{
+
+    struct ChordVoicing
+    {
+        const char *name;
+        float padFreqs[3];  // 3-voice ambient pad chord (Hz)
+        float bassFreq;     // Sub-bass root (Hz)
+        float rainScale[8]; // 8 harmonically locked raindrop notes (Hz), low -> high
+    };
+
+    // Temperature smoothly selects between 3 harmonically compatible Lo-Fi voicings (A minor / C major family)
+    // so transitions never clash.
+    constexpr uint8_t NUM_VOICINGS = 3;
+
+    constexpr ChordVoicing VOICINGS[NUM_VOICINGS] = {
+        // Cold (< 12 C): Dreamy Dmin9 / A Dorian
+        {
+            "Dmin9 (Cool)",
+            {146.83f, 220.00f, 329.63f}, // D3, A3, E4
+            73.42f,                      // D2
+            {220.00f, 261.63f, 293.66f, 329.63f, 392.00f, 440.00f, 523.25f, 659.25f}},
+        // Mild (12..22 C): Warm Fmaj7 (classic Lo-Fi rain vibe)
+        {
+            "Fmaj7 (Mild)",
+            {174.61f, 220.00f, 329.63f}, // F3, A3, E4
+            87.31f,                      // F2
+            {220.00f, 261.63f, 329.63f, 349.23f, 392.00f, 440.00f, 523.25f, 659.25f}},
+        // Warm (> 22 C): Lush Cmaj9
+        {
+            "Cmaj9 (Warm)",
+            {130.81f, 196.00f, 293.66f}, // C3, G3, D4
+            65.41f,                      // C2
+            {261.63f, 293.66f, 329.63f, 392.00f, 440.00f, 523.25f, 587.33f, 659.25f}}};
+
+    inline uint8_t voicingForTemperature(float tempC)
+    {
+        if (tempC < 12.0f)
+            return 0;
+        if (tempC < 22.0f)
+            return 1;
+        return 2;
+    }
+
+} // namespace Music
+
+--- FILE: C:\Users\richa\Desktop\UNI\RISD\fall26\human_mind\rain_synthesizer\scripts\src\sensors.cpp ---
+
+#include "sensors.h"
+#include <Wire.h>
+#include <Adafruit_SHT31.h>
+#include <Adafruit_VEML7700.h>
+#include <math.h>
+
+namespace
+{
+    Adafruit_SHT31 sht31;
+    Adafruit_VEML7700 veml;
+}
+
+float SensorHub::normalize(float raw, float lo, float hi)
+{
+    if (!isfinite(raw) || hi <= lo)
+        return 0.5f;
+    return constrain((raw - lo) / (hi - lo), 0.0f, 1.0f);
+}
+
+float SensorHub::normalizeLog(float raw, float lo, float hi)
+{
+    if (!isfinite(raw) || hi <= lo || lo <= 0.0f)
+        return 0.5f;
+    const float clamped = constrain(raw, lo, hi);
+    return constrain(log10f(clamped / lo) / log10f(hi / lo), 0.0f, 1.0f);
+}
+
+void SensorHub::begin()
+{
+    if (Config::PIEZO_MODE_ANALOG)
+    {
+        analogReadResolution(12);
+        analogReadAveraging(4);
+    }
+
+    for (uint8_t i = 0; i < Config::NUM_PIEZOS; ++i)
+    {
+        pinMode(Config::PIEZO_PINS[i], INPUT);
+        lastTriggerMs_[i] = millis() - Config::PIEZO_RETRIGGER_MS;
+    }
+
+    // Sensible defaults if I2C sensors aren't connected yet
+    snap_.temperatureC = 16.0f;
+    snap_.humidityPct = 78.0f;
+    snap_.lightLux = 180.0f;
+    snap_.temperature = normalize(snap_.temperatureC, Config::TEMP_MIN_C, Config::TEMP_MAX_C);
+    snap_.humidity = normalize(snap_.humidityPct, Config::HUM_MIN_PCT, Config::HUM_MAX_PCT);
+    snap_.light = normalizeLog(snap_.lightLux, Config::LUX_MIN, Config::LUX_MAX);
+
+    Wire.begin();
+    Wire.setClock(100000);
+    tempOk_ = sht31.begin(0x44);
+    lightOk_ = veml.begin();
+    if (lightOk_)
+    {
+        veml.setGain(VEML7700_GAIN_1);
+        veml.setIntegrationTime(VEML7700_IT_25MS);
+    }
+
+    if (Config::PIEZO_MODE_ANALOG)
+    {
+        recalibrateBaselines();
+    }
+
+    lastDensityMs_ = millis();
+    lastEnvMs_ = millis();
+    pollEnvironment(millis());
+}
+
+void SensorHub::recalibrateBaselines()
+{
+    for (uint8_t i = 0; i < Config::NUM_PIEZOS; ++i)
+    {
+        uint32_t sum = 0;
+        for (int s = 0; s < 32; ++s)
+        {
+            sum += analogRead(Config::PIEZO_PINS[i]);
+            delayMicroseconds(100);
+        }
+        baseline_[i] = sum / 32.0f;
+        capturing_[i] = false;
+        peakDelta_[i] = 0;
+    }
+}
+
+void SensorHub::injectTestHit(uint8_t sector, float velocity)
+{
+    if (sector >= Config::NUM_PIEZOS)
+        return;
+    snap_.piezoTriggered[sector] = true;
+    snap_.piezoVelocity[sector] = constrain(velocity, 0.1f, 1.0f);
+    dropRateAccum_ += 1.0f;
+}
+
+void SensorHub::update()
+{
+    const uint32_t now = millis();
+
+    for (uint8_t i = 0; i < Config::NUM_PIEZOS; ++i)
+    {
+        snap_.piezoTriggered[i] = false;
+        snap_.piezoVelocity[i] = 0.0f;
+    }
+
+    if (Config::PIEZO_MODE_ANALOG)
+    {
+        pollPiezosAnalog(now);
+    }
+    else
+    {
+        pollPiezosDigital(now);
+    }
+
+    uint8_t newHits = 0;
+    for (uint8_t i = 0; i < Config::NUM_PIEZOS; ++i)
+    {
+        if (snap_.piezoTriggered[i])
+            newHits++;
+    }
+    updateRainDensity(now, newHits);
+
+    if (now - lastEnvMs_ >= Config::ENV_INTERVAL_MS)
+    {
+        lastEnvMs_ = now;
+        pollEnvironment(now);
+    }
+}
+
+void SensorHub::pollPiezosAnalog(uint32_t now)
+{
+    int8_t bestSector = -1;
+    int16_t bestPeak = 0;
+
+    for (uint8_t i = 0; i < Config::NUM_PIEZOS; ++i)
+    {
+        const int16_t raw = analogRead(Config::PIEZO_PINS[i]);
+        const int16_t delta = abs(raw - (int16_t)baseline_[i]);
+        snap_.piezoRawDelta[i] = delta;
+
+        const bool inLockout = (now - lastTriggerMs_[i]) < Config::PIEZO_RETRIGGER_MS;
+
+        if (!capturing_[i])
+        {
+            if (!inLockout && delta >= Config::PIEZO_TRIGGER_DELTA)
+            {
+                capturing_[i] = true;
+                peakStartMs_[i] = now;
+                peakDelta_[i] = delta;
+            }
+            else if (delta < Config::PIEZO_TRIGGER_DELTA / 2)
+            {
+                // Slow DC baseline tracking (compensates for temperature/power drift)
+                baseline_[i] += (raw - baseline_[i]) * 0.0005f;
+            }
+        }
+        else
+        {
+            if (delta > peakDelta_[i])
+            {
+                peakDelta_[i] = delta;
+            }
+            if (now - peakStartMs_[i] >= Config::PIEZO_PEAK_WINDOW_MS)
+            {
+                capturing_[i] = false;
+                if (Config::SUPPRESS_RIB_CROSSTALK)
+                {
+                    if (peakDelta_[i] > bestPeak)
+                    {
+                        bestPeak = peakDelta_[i];
+                        bestSector = i;
+                    }
+                }
+                else
+                {
+                    lastTriggerMs_[i] = now;
+                    snap_.piezoTriggered[i] = true;
+                    const float norm = (float)(peakDelta_[i] - Config::PIEZO_TRIGGER_DELTA) /
+                                       (float)(Config::PIEZO_MAX_DELTA - Config::PIEZO_TRIGGER_DELTA);
+                    snap_.piezoVelocity[i] = constrain(0.25f + 0.75f * norm, 0.25f, 1.0f);
+                }
+                peakDelta_[i] = 0;
+            }
+        }
+    }
+
+    if (Config::SUPPRESS_RIB_CROSSTALK && bestSector >= 0)
+    {
+        lastTriggerMs_[bestSector] = now;
+        snap_.piezoTriggered[bestSector] = true;
+        const float norm = (float)(bestPeak - Config::PIEZO_TRIGGER_DELTA) /
+                           (float)(Config::PIEZO_MAX_DELTA - Config::PIEZO_TRIGGER_DELTA);
+        snap_.piezoVelocity[bestSector] = constrain(0.25f + 0.75f * norm, 0.25f, 1.0f);
+    }
+}
+
+void SensorHub::pollPiezosDigital(uint32_t now)
+{
+    for (uint8_t i = 0; i < Config::NUM_PIEZOS; ++i)
+    {
+        const bool cur = (digitalRead(Config::PIEZO_PINS[i]) == HIGH);
+        const bool rising = cur && !prevDigital_[i];
+        prevDigital_[i] = cur;
+        snap_.piezoRawDelta[i] = cur ? 1 : 0;
+
+        if (rising && (now - lastTriggerMs_[i] >= Config::PIEZO_RETRIGGER_MS))
+        {
+            lastTriggerMs_[i] = now;
+            snap_.piezoTriggered[i] = true;
+            snap_.piezoVelocity[i] = 0.75f;
+        }
+    }
+}
+
+void SensorHub::updateRainDensity(uint32_t now, uint8_t newHits)
+{
+    dropRateAccum_ += (float)newHits;
+    const uint32_t dtMs = now - lastDensityMs_;
+    if (dtMs >= 50)
+    {
+        lastDensityMs_ = now;
+        // 4-second exponential decay window
+        const float decay = expf(-(float)dtMs / 4000.0f);
+        dropRateAccum_ *= decay;
+        // ~16 hits in the 4s window (~4 drops/sec) = density 1.0
+        snap_.rainDensity = constrain(dropRateAccum_ / 16.0f, 0.0f, 1.0f);
+    }
+}
+
+void SensorHub::pollEnvironment(uint32_t /*now*/)
+{
+    if (tempOk_)
+    {
+        const float t = sht31.readTemperature();
+        const float h = sht31.readHumidity();
+        if (isfinite(t))
+        {
+            snap_.temperatureC = t;
+            snap_.temperature = normalize(t, Config::TEMP_MIN_C, Config::TEMP_MAX_C);
+        }
+        if (isfinite(h))
+        {
+            snap_.humidityPct = h;
+            snap_.humidity = normalize(h, Config::HUM_MIN_PCT, Config::HUM_MAX_PCT);
+        }
+    }
+    if (lightOk_)
+    {
+        const float l = veml.readLux();
+        if (isfinite(l))
+        {
+            snap_.lightLux = l;
+            snap_.light = normalizeLog(l, Config::LUX_MIN, Config::LUX_MAX);
+        }
+    }
+}
+
+--- FILE: C:\Users\richa\Desktop\UNI\RISD\fall26\human_mind\rain_synthesizer\scripts\src\sensors.h ---
+
+#pragma once
+#include <Arduino.h>
+#include "config.h"
+
+struct SensorSnapshot
+{
+    // Per-piezo hit events (valid for 1 loop iteration)
+    bool piezoTriggered[Config::NUM_PIEZOS];
+    float piezoVelocity[Config::NUM_PIEZOS];   // 0.0 .. 1.0
+    int16_t piezoRawDelta[Config::NUM_PIEZOS]; // Live deviation from baseline (for serial debugging)
+
+    // Rolling rain intensity (0.0 = dry, 1.0 = steady rain >= 4 drops/sec)
+    float rainDensity;
+
+    // Normalized environmental streams (0.0 .. 1.0)
+    float temperature;
+    float humidity;
+    float light;
+
+    // Raw environmental values
+    float temperatureC;
+    float humidityPct;
+    float lightLux;
+};
+
+class SensorHub
+{
+public:
+    void begin();
+    void update();
+    void recalibrateBaselines();
+
+    // Inject a synthetic hit (used by Serial desk-test mode)
+    void injectTestHit(uint8_t sector, float velocity);
+
+    const SensorSnapshot &snapshot() const { return snap_; }
+    bool temperatureOk() const { return tempOk_; }
+    bool lightOk() const { return lightOk_; }
+
+private:
+    SensorSnapshot snap_{};
+    bool tempOk_ = false;
+    bool lightOk_ = false;
+
+    // Analog baseline & peak-capture state
+    float baseline_[Config::NUM_PIEZOS] = {};
+    int16_t peakDelta_[Config::NUM_PIEZOS] = {};
+    uint32_t peakStartMs_[Config::NUM_PIEZOS] = {};
+    bool capturing_[Config::NUM_PIEZOS] = {};
+    uint32_t lastTriggerMs_[Config::NUM_PIEZOS] = {};
+    bool prevDigital_[Config::NUM_PIEZOS] = {};
+
+    // Rain density leaky integrator
+    float dropRateAccum_ = 0.0f;
+    uint32_t lastDensityMs_ = 0;
+    uint32_t lastEnvMs_ = 0;
+
+    void pollPiezosAnalog(uint32_t now);
+    void pollPiezosDigital(uint32_t now);
+    void pollEnvironment(uint32_t now);
+    void updateRainDensity(uint32_t now, uint8_t newHits);
+
+    static float normalize(float raw, float lo, float hi);
+    static float normalizeLog(float raw, float lo, float hi);
+};
+
+--- FILE: C:\Users\richa\Desktop\UNI\RISD\fall26\human_mind\rain_synthesizer\scripts\src\sound_engine.cpp ---
+
+#include "sound_engine.h"
+#include <math.h>
+
+SoundEngine::SoundEngine()
+    : c_rOscEnv_{
+          AudioConnection(rainOsc_[0], 0, rainEnv_[0], 0),
+          AudioConnection(rainOsc_[1], 0, rainEnv_[1], 0),
+          AudioConnection(rainOsc_[2], 0, rainEnv_[2], 0),
+          AudioConnection(rainOsc_[3], 0, rainEnv_[3], 0),
+          AudioConnection(rainOsc_[4], 0, rainEnv_[4], 0),
+          AudioConnection(rainOsc_[5], 0, rainEnv_[5], 0),
+          AudioConnection(rainOsc_[6], 0, rainEnv_[6], 0),
+          AudioConnection(rainOsc_[7], 0, rainEnv_[7], 0)},
+      c_rEnvMix_{
+          AudioConnection(rainEnv_[0], 0, rainMixL_, 0),
+          AudioConnection(rainEnv_[1], 0, rainMixL_, 1),
+          AudioConnection(rainEnv_[2], 0, rainMixL_, 2),
+          AudioConnection(rainEnv_[3], 0, rainMixL_, 3),
+          AudioConnection(rainEnv_[4], 0, rainMixR_, 0),
+          AudioConnection(rainEnv_[5], 0, rainMixR_, 1),
+          AudioConnection(rainEnv_[6], 0, rainMixR_, 2),
+          AudioConnection(rainEnv_[7], 0, rainMixR_, 3)},
+      c_pad0_(padOsc_[0], 0, padMix_, 0),
+      c_pad1_(padOsc_[1], 0, padMix_, 1),
+      c_pad2_(padOsc_[2], 0, padMix_, 2),
+      c_bassOscEnv_(bassOsc_, 0, bassEnv_, 0),
+      c_bassToPad_(bassEnv_, 0, padMix_, 3),
+
+      c_mixLToBusL_(rainMixL_, 0, busL_, 0),
+      c_mixRToBusR_(rainMixR_, 0, busR_, 0),
+      c_mixLToBusR_(rainMixL_, 0, busR_, 1),
+      c_mixRToBusL_(rainMixR_, 0, busL_, 1),
+      c_padToBusL_(padMix_, 0, busL_, 2),
+      c_padToBusR_(padMix_, 0, busR_, 2),
+
+      c_busLToLpf_(busL_, 0, masterLpfL_, 0),
+      c_busRToLpf_(busR_, 0, masterLpfR_, 0),
+      c_lpfLToRev_(masterLpfL_, 0, reverbL_, 0),
+      c_lpfRToRev_(masterLpfR_, 0, reverbR_, 0),
+
+      c_lpfLToOut_(masterLpfL_, 0, outMixL_, 0),
+      c_revLToOut_(reverbL_, 0, outMixL_, 1),
+      c_lpfRToOut_(masterLpfR_, 0, outMixR_, 0),
+      c_revRToOut_(reverbR_, 0, outMixR_, 1),
+
+      c_outL0_(outMixL_, 0, out1_, 0),
+      c_outL1_(outMixL_, 0, out1_, 1),
+      c_outR0_(outMixR_, 0, out2_, 0),
+      c_outR1_(outMixR_, 0, out2_, 1)
+{
+}
+
+void SoundEngine::buildRhodesWavetable()
+{
+    // Warm Rhodes-style electric piano harmonic profile
+    for (int i = 0; i < 256; ++i)
+    {
+        const float ph = 2.0f * PI * i / 256.0f;
+        float s = 1.00f * sinf(ph) + 0.24f * sinf(2.0f * ph) + 0.08f * sinf(3.0f * ph) + 0.03f * sinf(4.0f * ph);
+        s /= 1.35f;
+        rhodesTable_[i] = (int16_t)(s * 32767.0f);
+    }
+}
+
+void SoundEngine::begin(const InstrumentPreset &preset)
+{
+    AudioMemory(160);
+    buildRhodesWavetable();
+
+    // Strong, clean gain staging (~ -6 to -3 dBFS instead of -25 dBFS)
+    for (uint8_t i = 0; i < 4; ++i)
+    {
+        rainMixL_.gain(i, 0.55f);
+        rainMixR_.gain(i, 0.55f);
+    }
+
+    // Spatial stereo field with 25% crossfeed so both ears feel every drop
+    busL_.gain(0, 0.85f); // Primary Left rain
+    busL_.gain(1, 0.25f); // Crossfeed Right rain
+    busL_.gain(2, 0.75f); // Centered Ambient Pad + Bass
+    busL_.gain(3, 0.0f);
+
+    busR_.gain(0, 0.85f); // Primary Right rain
+    busR_.gain(1, 0.25f); // Crossfeed Left rain
+    busR_.gain(2, 0.75f); // Centered Ambient Pad + Bass
+    busR_.gain(3, 0.0f);
+
+    // Pad & Bass mixer
+    padMix_.gain(0, 0.30f);
+    padMix_.gain(1, 0.28f);
+    padMix_.gain(2, 0.26f);
+    padMix_.gain(3, 0.55f); // Bass
+
+    // Bass voice setup
+    bassOsc_.begin(0.55f, 87.31f, WAVEFORM_TRIANGLE);
+    bassEnv_.delay(0);
+    bassEnv_.attack(220.0f);
+    bassEnv_.hold(60.0f);
+    bassEnv_.decay(1800.0f);
+    bassEnv_.sustain(0.0f);
+    bassEnv_.release(400.0f);
+    bassEnv_.releaseNoteOn(40.0f);
+
+    applyPreset(preset);
+    setMasterVolume(Config::DEFAULT_MASTER_VOLUME);
+    lastSmoothMs_ = millis();
+}
+
+void SoundEngine::applyPreset(const InstrumentPreset &preset)
+{
+    activePreset_ = preset;
+    AudioNoInterrupts();
+
+    for (uint8_t i = 0; i < Config::NUM_PIEZOS; ++i)
+    {
+        rainOsc_[i].arbitraryWaveform(rhodesTable_, 172.0f);
+        rainOsc_[i].begin(0.6f, 220.0f, preset.rain.waveform);
+        rainEnv_[i].delay(0);
+        rainEnv_[i].attack(preset.rain.attackMs);
+        rainEnv_[i].hold(preset.rain.holdMs);
+        rainEnv_[i].decay(preset.rain.decayMs);
+        rainEnv_[i].sustain(0.0f);
+        rainEnv_[i].release(preset.rain.releaseMs);
+        rainEnv_[i].releaseNoteOn(12.0f);
+    }
+
+    for (uint8_t c = 0; c < 3; ++c)
+    {
+        const float detune = 1.0f + ((float)c - 1.0f) * preset.ambient.detuneRatio;
+        padOsc_[c].begin(preset.ambient.baseGain, curPadFreq_[c] * detune, preset.ambient.waveform);
+    }
+
+    masterLpfL_.setLowpass(0, curCutoffHz_, 0.707f);
+    masterLpfR_.setLowpass(0, curCutoffHz_, 0.707f);
+    reverbL_.roomsize(curReverbRoom_);
+    reverbL_.damping(0.55f);
+    reverbR_.roomsize(curReverbRoom_);
+    reverbR_.damping(0.55f);
+
+    AudioInterrupts();
+    updateOutputMix();
+}
+
+void SoundEngine::setMasterVolume(float vol)
+{
+    masterVol_ = constrain(vol, 0.0f, 1.0f);
+    updateOutputMix();
+}
+
+void SoundEngine::updateOutputMix()
+{
+    const float dry = (1.0f - curReverbWet_ * 0.5f) * masterVol_;
+    const float wet = curReverbWet_ * masterVol_;
+    outMixL_.gain(0, dry);
+    outMixL_.gain(1, wet);
+    outMixL_.gain(2, 0.0f);
+    outMixL_.gain(3, 0.0f);
+    outMixR_.gain(0, dry);
+    outMixR_.gain(1, wet);
+    outMixR_.gain(2, 0.0f);
+    outMixR_.gain(3, 0.0f);
+}
+
+void SoundEngine::process(const MusicFrame &frame, uint32_t nowMs)
+{
+    // 1. Trigger raindrop notes
+    for (uint8_t i = 0; i < Config::NUM_PIEZOS; ++i)
+    {
+        if (frame.triggerVoice[i])
+        {
+            baseVoiceFreq_[i] = frame.voiceFreq[i];
+            voiceTrigMs_[i] = nowMs;
+            voiceSweepActive_[i] = (activePreset_.rain.pitchSweepRatio > 0.0f);
+
+            const float startFreq = baseVoiceFreq_[i] * (1.0f + activePreset_.rain.pitchSweepRatio);
+            rainOsc_[i].frequency(startFreq);
+            rainOsc_[i].amplitude(constrain(frame.voiceAmp[i], 0.1f, 0.95f));
+            rainEnv_[i].noteOn();
+        }
+        else if (voiceSweepActive_[i])
+        {
+            const float t = (float)(nowMs - voiceTrigMs_[i]) / activePreset_.rain.pitchSweepMs;
+            if (t >= 1.0f)
+            {
+                rainOsc_[i].frequency(baseVoiceFreq_[i]);
+                voiceSweepActive_[i] = false;
+            }
+            else
+            {
+                const float f = baseVoiceFreq_[i] * (1.0f + activePreset_.rain.pitchSweepRatio * (1.0f - t));
+                rainOsc_[i].frequency(f);
+            }
+        }
+    }
+
+    // 2. Trigger ambient bass pulse
+    if (frame.triggerBass)
+    {
+        bassOsc_.frequency(frame.bassFreq);
+        bassOsc_.amplitude(constrain(frame.bassAmp, 0.1f, 0.85f));
+        bassEnv_.noteOn();
+    }
+
+    // 3. Time-based smooth updates at 20 Hz (50 ms) â€” immune to Teensy loop speed
+    if (nowMs - lastSmoothMs_ >= 50)
+    {
+        lastSmoothMs_ = nowMs;
+        constexpr float alpha = 0.06f; // ~0.8s smooth glide
+
+        curCutoffHz_ += (frame.filterCutoffHz - curCutoffHz_) * alpha;
+        curReverbRoom_ += (frame.reverbRoom - curReverbRoom_) * alpha;
+        curReverbWet_ += (frame.reverbWet - curReverbWet_) * alpha;
+        curPadLevel_ += (frame.padLevel - curPadLevel_) * alpha;
+
+        AudioNoInterrupts();
+        masterLpfL_.setLowpass(0, curCutoffHz_, 0.707f);
+        masterLpfR_.setLowpass(0, curCutoffHz_, 0.707f);
+        reverbL_.roomsize(curReverbRoom_);
+        reverbR_.roomsize(curReverbRoom_);
+
+        for (uint8_t c = 0; c < 3; ++c)
+        {
+            curPadFreq_[c] += (frame.padFreq[c] - curPadFreq_[c]) * 0.03f;
+            const float detune = 1.0f + ((float)c - 1.0f) * activePreset_.ambient.detuneRatio;
+            padOsc_[c].frequency(curPadFreq_[c] * detune);
+            padOsc_[c].amplitude(curPadLevel_);
+        }
+        AudioInterrupts();
+        updateOutputMix();
+    }
+}
+
+void SoundEngine::playSpeakerTest()
+{
+    Serial.println(F("[Test] Speaker 1 (Left / I2S1)..."));
+    rainOsc_[0].frequency(329.63f);
+    rainOsc_[0].amplitude(0.75f);
+    rainEnv_[0].noteOn();
+    delay(650);
+
+    Serial.println(F("[Test] Speaker 2 (Right / I2S2)..."));
+    rainOsc_[4].frequency(440.00f);
+    rainOsc_[4].amplitude(0.75f);
+    rainEnv_[4].noteOn();
+    delay(650);
+}
+
+--- FILE: C:\Users\richa\Desktop\UNI\RISD\fall26\human_mind\rain_synthesizer\scripts\src\sound_engine.h ---
+
+#pragma once
+#include <Arduino.h>
+#include <Audio.h>
+#include "config.h"
+#include "instruments.h"
+
+class SoundEngine
+{
+public:
+    SoundEngine();
+
+    void begin(const InstrumentPreset &preset);
+    void applyPreset(const InstrumentPreset &preset);
+    void process(const MusicFrame &frame, uint32_t nowMs);
+
+    void setMasterVolume(float vol);
+    void playSpeakerTest(); // Plays left chime then right chime to verify both MAX98357A amps
+
+private:
+    // --- AudioStream objects (MUST be declared before AudioConnections!) ---
+    AudioSynthWaveform rainOsc_[Config::NUM_PIEZOS];
+    AudioEffectEnvelope rainEnv_[Config::NUM_PIEZOS];
+
+    AudioSynthWaveform padOsc_[3];
+    AudioSynthWaveform bassOsc_;
+    AudioEffectEnvelope bassEnv_;
+
+    AudioMixer4 rainMixL_; // Sectors 0..3
+    AudioMixer4 rainMixR_; // Sectors 4..7
+    AudioMixer4 padMix_;   // 3-voice ambient chord + bass
+
+    AudioMixer4 busL_; // Left main bus (rainL + crossfeed + pad/bass)
+    AudioMixer4 busR_; // Right main bus (rainR + crossfeed + pad/bass)
+
+    AudioFilterBiquad masterLpfL_;
+    AudioFilterBiquad masterLpfR_;
+
+    AudioEffectFreeverb reverbL_;
+    AudioEffectFreeverb reverbR_;
+
+    AudioMixer4 outMixL_; // Dry + wet -> Speaker 1
+    AudioMixer4 outMixR_; // Dry + wet -> Speaker 2
+
+    AudioOutputI2S out1_;  // Speaker 1: pins 7 (DIN), 20 (LRC), 21 (BCLK)
+    AudioOutputI2S2 out2_; // Speaker 2: pins 2 (DIN), 3 (LRC), 4 (BCLK)
+
+    // --- Static AudioConnections ---
+    AudioConnection c_rOscEnv_[Config::NUM_PIEZOS];
+    AudioConnection c_rEnvMix_[Config::NUM_PIEZOS];
+
+    AudioConnection c_pad0_, c_pad1_, c_pad2_, c_bassOscEnv_, c_bassToPad_;
+
+    AudioConnection c_mixLToBusL_, c_mixRToBusR_;
+    AudioConnection c_mixLToBusR_, c_mixRToBusL_; // Stereo crossfeed for natural umbrella wrap
+    AudioConnection c_padToBusL_, c_padToBusR_;
+
+    AudioConnection c_busLToLpf_, c_busRToLpf_;
+    AudioConnection c_lpfLToRev_, c_lpfRToRev_;
+    AudioConnection c_lpfLToOut_, c_revLToOut_;
+    AudioConnection c_lpfRToOut_, c_revRToOut_;
+
+    AudioConnection c_outL0_, c_outL1_;
+    AudioConnection c_outR0_, c_outR1_;
+
+    // --- DSP State ---
+    int16_t rhodesTable_[256];
+    InstrumentPreset activePreset_{};
+    float masterVol_ = Config::DEFAULT_MASTER_VOLUME;
+
+    // Time-based smoothed continuous parameters (independent of loop() speed)
+    uint32_t lastSmoothMs_ = 0;
+    float curCutoffHz_ = 1600.0f;
+    float curReverbRoom_ = 0.70f;
+    float curReverbWet_ = 0.30f;
+    float curPadLevel_ = 0.25f;
+    float curPadFreq_[3] = {174.61f, 220.00f, 329.63f};
+
+    // Per-voice pitch sweep state
+    float baseVoiceFreq_[Config::NUM_PIEZOS] = {};
+    uint32_t voiceTrigMs_[Config::NUM_PIEZOS] = {};
+    bool voiceSweepActive_[Config::NUM_PIEZOS] = {};
+
+    void buildRhodesWavetable();
+    void updateOutputMix();
+};
+
+--- FILE: C:\Users\richa\Desktop\UNI\RISD\fall26\human_mind\rain_synthesizer\scripts\platformio.ini ---
+
+[env:teensy41]
+platform = teensy
+board = teensy41
+framework = arduino
+monitor_speed = 115200
+lib_deps =
+    adafruit/Adafruit SHT31 Library@^2.2.0
+    adafruit/Adafruit VEML7700 Library@^1.0.0
+
+--- FILE: C:\Users\richa\Desktop\UNI\RISD\fall26\human_mind\rain_synthesizer\scripts\test_main.cpp ---
+
+#include <Arduino.h>
+#include <Audio.h>
+
+// ---- Audio graph: sends test beeps & piezo hits to BOTH I2S1 and I2S2 ----
+AudioSynthWaveform osc;
+AudioEffectEnvelope env;
+AudioOutputI2S i2s1;  // Speaker 1: DIN=7, LRCLK=20, BCLK=21
+AudioOutputI2S2 i2s2; // Speaker 2: DIN=2, LRCLK=3,  BCLK=4
+
+AudioConnection c1(osc, env);
+AudioConnection c2(env, 0, i2s1, 0);
+AudioConnection c3(env, 0, i2s1, 1);
+AudioConnection c4(env, 0, i2s2, 0);
+AudioConnection c5(env, 0, i2s2, 1);
+
+constexpr uint8_t PIEZO_PINS[2] = {14, 15}; // A0, A1
+constexpr int HIT_THRESHOLD = 150;          // ~0.12V deviation from baseline
+
+float baseline[2] = {2048.0f, 2048.0f};
+int winMin[2] = {4095, 4095};
+int winMax[2] = {0, 0};
+
+uint32_t lastLedMs = 0;
+uint32_t lastBeepMs = 0;
+uint32_t lastPrintMs = 0;
+uint32_t lastHitMs[2] = {0, 0};
+bool ledState = false;
+
+void playTone(float freqHz, float amp = 0.50f)
+{
+    osc.frequency(freqHz);
+    osc.amplitude(amp);
+    env.noteOn();
+}
+
+void setup()
+{
+    pinMode(LED_BUILTIN, OUTPUT);
+    digitalWrite(LED_BUILTIN, HIGH);
+
+    Serial.begin(115200);
+    while (!Serial && millis() < 2500)
+    {
+    }
+
+    analogReadResolution(12); // 0..4095 (0..3.3V)
+    analogReadAveraging(4);
+
+    AudioMemory(20);
+    osc.begin(0.50f, 440.0f, WAVEFORM_SINE);
+    env.delay(0);
+    env.attack(5.0f);
+    env.hold(80.0f);
+    env.decay(250.0f);
+    env.sustain(0.0f);
+    env.release(50.0f);
+
+    // Measure resting baseline for 200ms
+    long sum[2] = {0, 0};
+    for (int n = 0; n < 200; ++n)
+    {
+        sum[0] += analogRead(PIEZO_PINS[0]);
+        sum[1] += analogRead(PIEZO_PINS[1]);
+        delay(1);
+    }
+    baseline[0] = sum[0] / 200.0f;
+    baseline[1] = sum[1] / 200.0f;
+
+    Serial.println(F("\n=== RAIN SYNTH HARDWARE DIAGNOSTIC ==="));
+    Serial.printf("Resting Baselines -> P1: %.0f (%.2fV) | P2: %.0f (%.2fV)\n",
+                  baseline[0], baseline[0] * 3.3f / 4095.0f,
+                  baseline[1], baseline[1] * 3.3f / 4095.0f);
+    Serial.println(F("Expected resting voltage is ~1.65V (~2048 ADC)."));
+    Serial.println(F("A 440Hz beep plays every 3s. Tap P1 (523Hz) or P2 (659Hz).\n"));
+
+    playTone(440.0f);
+    lastBeepMs = millis();
+}
+
+void loop()
+{
+    const uint32_t now = millis();
+
+    // 1. Heartbeat LED every 500ms
+    if (now - lastLedMs >= 500)
+    {
+        lastLedMs = now;
+        ledState = !ledState;
+        digitalWrite(LED_BUILTIN, ledState);
+    }
+
+    // 2. Periodic speaker test beep every 3s
+    if (now - lastBeepMs >= 3000)
+    {
+        lastBeepMs = now;
+        Serial.println(F("[SPEAKER TEST] Playing 440Hz beep on I2S1 & I2S2"));
+        playTone(440.0f);
+    }
+
+    // 3. Continuously sample both piezos
+    for (int i = 0; i < 2; ++i)
+    {
+        int v = analogRead(PIEZO_PINS[i]);
+        if (v < winMin[i])
+            winMin[i] = v;
+        if (v > winMax[i])
+            winMax[i] = v;
+
+        int dev = abs(v - (int)baseline[i]);
+        if (dev > HIT_THRESHOLD && (now - lastHitMs[i] > 150))
+        {
+            lastHitMs[i] = now;
+            Serial.printf(">>> PIEZO %d HIT! dev=%d (raw=%d, %.2fV)\n",
+                          i + 1, dev, v, v * 3.3f / 4095.0f);
+            playTone(i == 0 ? 523.25f : 659.25f, 0.65f);
+        }
+    }
+
+    // 4. Print live ADC window every 250ms
+    if (now - lastPrintMs >= 250)
+    {
+        lastPrintMs = now;
+        float v1 = ((winMin[0] + winMax[0]) * 0.5f) * 3.3f / 4095.0f;
+        float v2 = ((winMin[1] + winMax[1]) * 0.5f) * 3.3f / 4095.0f;
+        Serial.printf("P1: %.2fV (min=%4d max=%4d swing=%4d) | P2: %.2fV (min=%4d max=%4d swing=%4d)\n",
+                      v1, winMin[0], winMax[0], winMax[0] - winMin[0],
+                      v2, winMin[1], winMax[1], winMax[1] - winMin[1]);
+        winMin[0] = winMin[1] = 4095;
+        winMax[0] = winMax[1] = 0;
+    }
+}
+
+--- FILE: C:\Users\richa\Desktop\UNI\RISD\fall26\human_mind\rain_synthesizer\Sound_composer\sound.cpp ---
+
+#include "sound.h"
+#include <math.h>
+
+// =====================================
+// Adjustable Sound Parameters
+// =====================================
+
+namespace {
+
+    constexpr float CROSSFEED = 0.40f;
+
+    constexpr float NOTE_AMPLITUDE = 0.80f;
+    constexpr float VOICE_GAIN = 0.18f;
+    constexpr float MASTER_VOLUME = 0.85f;
+
+    constexpr float DRY_GAIN = 0.75f;
+    constexpr float WET_GAIN = 0.25f;
+
+    constexpr float ATTACK_MS = 8.0f;
+    constexpr float HOLD_MS = 5.0f;
+    constexpr float DECAY_MS = 1200.0f;
+
+    constexpr float PITCH_SWEEP_MS = 80.0f;
+
+    // Bass parameters
+
+    constexpr float BASS_AMPLITUDE = 0.50f;
+    constexpr float BASS_GAIN = 0.10f;
+
+    constexpr float BASS_ATTACK_MS = 90.0f;
+    constexpr float BASS_HOLD_MS = 30.0f;
+    constexpr float BASS_DECAY_MS = 1000.0f;
+    constexpr float BASS_RELEASE_MS = 300.0f;
+
+    constexpr unsigned long BASS_MIN_INTERVAL = 2800;
+    constexpr unsigned long BASS_MAX_INTERVAL = 6000;
+
+    int16_t customWaveform[256];
+
+    void generateWaveform() {
+
+        for (int i = 0; i < 256; i++) {
+
+            float phase = 2.0f * PI * i / 256.0f;
+
+            float sample =
+                  1.00f * sinf(phase)
+                + 0.20f * sinf(2.0f * phase)
+                + 0.10f * sinf(3.0f * phase)
+                + 0.04f * sinf(4.0f * phase)
+                + 0.02f * sinf(5.0f * phase);
+
+            sample /= 1.36f;
+
+            customWaveform[i] =
+                (int16_t)(sample * 32767.0f);
+        }
+    }
+}
+
+
+// =====================================
+// Constructor: Audio Signal Connections
+// =====================================
+
+PiezoSoundEngine::PiezoSoundEngine()
+
+    // Oscillators to envelopes
+
+    : patch1(osc1, env1),
+      patch2(osc2, env2),
+      patch3(osc3, env3),
+      patch4(osc4, env4),
+      patch5(osc5, env5),
+      patch6(osc6, env6),
+      patch7(osc7, env7),
+      patch8(osc8, env8),
+
+      // Primary speaker 1: piezos 1â€“4
+
+      patch9(env1, 0, mixerA, 0),
+      patch10(env2, 0, mixerA, 1),
+      patch11(env3, 0, mixerA, 2),
+      patch12(env4, 0, mixerA, 3),
+
+      // Primary speaker 2: piezos 5â€“8
+
+      patch13(env5, 0, mixerB, 0),
+      patch14(env6, 0, mixerB, 1),
+      patch15(env7, 0, mixerB, 2),
+      patch16(env8, 0, mixerB, 3),
+
+      // Primary signals
+
+      patch17(mixerA, 0, leftMixer, 0),
+      patch18(mixerB, 0, rightMixer, 0),
+
+      // Crossfeed: boundary between 4 and 5
+
+      patch19(env4, 0, rightMixer, 1),
+      patch20(env5, 0, leftMixer, 1),
+
+      // Crossfeed: boundary between 8 and 1
+
+      patch21(env1, 0, rightMixer, 2),
+      patch22(env8, 0, leftMixer, 2),
+
+      // Speaker 1 independent reverb
+
+      patch23(leftMixer, filter),
+      patch24(filter, reverb),
+
+      // Speaker 2 independent reverb
+
+      patch25(rightMixer, filter2),
+      patch26(filter2, reverb2),
+
+      // Speaker 1 dry and wet signals
+
+      patch27(leftMixer, 0, finalMixer, 0),
+      patch28(reverb, 0, finalMixer, 1),
+
+      // Speaker 2 dry and wet signals
+
+      patch29(rightMixer, 0, finalMixer2, 0),
+      patch30(reverb2, 0, finalMixer2, 1),
+
+      // Speaker 1: I2S1
+      // Pins 7, 20, 21
+
+      patch31(finalMixer, 0, output, 0),
+      patch32(finalMixer, 0, output, 1),
+
+      // Speaker 2: I2S2
+      // Pins 2, 3, 4
+
+      patch33(finalMixer2, 0, output2, 0),
+      patch34(finalMixer2, 0, output2, 1),
+
+      patch35(bassOsc, bassEnv),
+
+// Send bass to both speakers
+patch36(bassEnv, 0, leftMixer, 3),
+patch37(bassEnv, 0, rightMixer, 3)
+
+{}
+
+
+// =====================================
+// Initialize Sound Engine
+// =====================================
+
+void PiezoSoundEngine::begin() {
+
+    AudioMemory(120);
+
+    generateWaveform();
+
+    osc1.arbitraryWaveform(customWaveform, 172.0f);
+    osc2.arbitraryWaveform(customWaveform, 172.0f);
+    osc3.arbitraryWaveform(customWaveform, 172.0f);
+    osc4.arbitraryWaveform(customWaveform, 172.0f);
+    osc5.arbitraryWaveform(customWaveform, 172.0f);
+    osc6.arbitraryWaveform(customWaveform, 172.0f);
+    osc7.arbitraryWaveform(customWaveform, 172.0f);
+    osc8.arbitraryWaveform(customWaveform, 172.0f);
+
+
+    // =================================
+    // Oscillator initialization
+    // =================================
+
+    osc1.begin(
+        NOTE_AMPLITUDE,
+        frequencies[0],
+        WAVEFORM_TRIANGLE
+    );
+
+    osc2.begin(
+        NOTE_AMPLITUDE,
+        frequencies[1],
+        WAVEFORM_TRIANGLE
+    );
+
+    osc3.begin(
+        NOTE_AMPLITUDE,
+        frequencies[2],
+        WAVEFORM_SINE
+    );
+
+    osc4.begin(
+        NOTE_AMPLITUDE,
+        frequencies[3],
+        WAVEFORM_ARBITRARY
+    );
+
+    osc5.begin(
+        NOTE_AMPLITUDE,
+        frequencies[4],
+        WAVEFORM_ARBITRARY
+    );
+
+    osc6.begin(
+        NOTE_AMPLITUDE,
+        frequencies[5],
+        WAVEFORM_SINE
+    );
+
+    osc7.begin(
+        NOTE_AMPLITUDE,
+        frequencies[6],
+        WAVEFORM_SINE
+    );
+
+    osc8.begin(
+        NOTE_AMPLITUDE,
+        frequencies[7],
+        WAVEFORM_SINE
+    );
+
+
+    // =================================
+    // Envelope initialization
+    // =================================
+
+    configureEnvelope(env1);
+    configureEnvelope(env2);
+    configureEnvelope(env3);
+    configureEnvelope(env4);
+    configureEnvelope(env5);
+    configureEnvelope(env6);
+    configureEnvelope(env7);
+    configureEnvelope(env8);
+
+    // Bass oscillator
+
+bassOsc.begin(
+    BASS_AMPLITUDE,
+    164.81f,
+    WAVEFORM_TRIANGLE
+);
+
+// Bass envelope
+
+bassEnv.delay(0);
+bassEnv.attack(BASS_ATTACK_MS);
+bassEnv.hold(BASS_HOLD_MS);
+bassEnv.decay(BASS_DECAY_MS);
+bassEnv.sustain(0.0f);
+bassEnv.release(BASS_RELEASE_MS);
+bassEnv.releaseNoteOn(30.0f);
+
+// Initialize bass timer
+
+lastBassTime = millis();
+bassInterval = 4000;
+
+
+    // =================================
+    // Primary voice gains
+    // =================================
+
+    for (int i = 0; i < 4; i++) {
+
+        mixerA.gain(i, VOICE_GAIN);
+        mixerB.gain(i, VOICE_GAIN);
+    }
+
+    // Reduce primary gain for boundary piezos
+
+    // Piezo 1
+    mixerA.gain(0, VOICE_GAIN * (1.0f - CROSSFEED));
+
+    // Piezo 4
+    mixerA.gain(3, VOICE_GAIN * (1.0f - CROSSFEED));
+
+    // Piezo 5
+    mixerB.gain(0, VOICE_GAIN * (1.0f - CROSSFEED));
+
+    // Piezo 8
+    mixerB.gain(3, VOICE_GAIN * (1.0f - CROSSFEED));
+
+
+    // =================================
+    // Spatial mixing
+    // =================================
+
+    // Primary signals
+
+    leftMixer.gain(0, 1.0f);
+    rightMixer.gain(0, 1.0f);
+
+    // Boundary between piezos 4 and 5
+
+    leftMixer.gain(1, VOICE_GAIN * CROSSFEED);
+    rightMixer.gain(1, VOICE_GAIN * CROSSFEED);
+
+    // Boundary between piezos 8 and 1
+
+    leftMixer.gain(2, VOICE_GAIN * CROSSFEED);
+    rightMixer.gain(2, VOICE_GAIN * CROSSFEED);
+
+    // Unused mixer inputs
+
+    leftMixer.gain(3, BASS_GAIN);
+    rightMixer.gain(3, BASS_GAIN);
+
+    // =================================
+    // Independent low-pass filters
+    // =================================
+
+    setFilter(3500.0f, 0.707f);
+
+
+    // =================================
+    // Independent reverb
+    // =================================
+
+    setReverb(0.70f, 0.55f);
+
+
+    // =================================
+    // Final dry / wet mixing
+    // =================================
+
+    setMasterVolume(MASTER_VOLUME);
+
+    finalMixer.gain(2, 0.0f);
+    finalMixer.gain(3, 0.0f);
+
+    finalMixer2.gain(2, 0.0f);
+    finalMixer2.gain(3, 0.0f);
+
+
+    // =================================
+    // Pitch modulation initialization
+    // =================================
+
+    pitchDepth = 0.0f;
+
+    for (int i = 0; i < NUM_SENSORS; i++) {
+
+        startFreq[i] = frequencies[i];
+
+        triggerTime[i] = 0;
+
+        pitchActive[i] = false;
+    }
+}
+
+
+// =====================================
+// Piano-style Resonant Envelope
+// =====================================
+
+void PiezoSoundEngine::configureEnvelope(
+    AudioEffectEnvelope &env) {
+
+    env.delay(0);
+
+    env.attack(ATTACK_MS);
+
+    env.hold(HOLD_MS);
+
+    env.decay(DECAY_MS);
+
+    env.sustain(0.0f);
+
+    env.release(200.0f);
+
+    env.releaseNoteOn(10.0f);
+}
+
+
+// =====================================
+// Trigger Sound
+// =====================================
+
+void PiezoSoundEngine::trigger(
+    uint8_t sensorIndex) {
+
+    if (sensorIndex >= NUM_SENSORS) return;
+
+    setOscillator(
+        sensorIndex,
+        frequencies[sensorIndex],
+        NOTE_AMPLITUDE
+    );
+
+    startFreq[sensorIndex] =
+        frequencies[sensorIndex];
+
+    triggerTime[sensorIndex] = millis();
+
+    pitchActive[sensorIndex] =
+        pitchDepth > 0.0f;
+
+    retriggerEnvelope(sensorIndex);
+}
+
+
+// =====================================
+// Set Oscillator
+// =====================================
+
+void PiezoSoundEngine::setOscillator(
+    uint8_t index,
+    float frequency,
+    float amplitude) {
+
+    switch (index) {
+
+        case 0:
+            osc1.frequency(frequency);
+            osc1.amplitude(amplitude);
+            break;
+
+        case 1:
+            osc2.frequency(frequency);
+            osc2.amplitude(amplitude);
+            break;
+
+        case 2:
+            osc3.frequency(frequency);
+            osc3.amplitude(amplitude);
+            break;
+
+        case 3:
+            osc4.frequency(frequency);
+            osc4.amplitude(amplitude);
+            break;
+
+        case 4:
+            osc5.frequency(frequency);
+            osc5.amplitude(amplitude);
+            break;
+
+        case 5:
+            osc6.frequency(frequency);
+            osc6.amplitude(amplitude);
+            break;
+
+        case 6:
+            osc7.frequency(frequency);
+            osc7.amplitude(amplitude);
+            break;
+
+        case 7:
+            osc8.frequency(frequency);
+            osc8.amplitude(amplitude);
+            break;
+    }
+}
+
+
+// =====================================
+// Envelope Trigger
+// =====================================
+
+void PiezoSoundEngine::retriggerEnvelope(
+    uint8_t index) {
+
+    switch (index) {
+
+        case 0: env1.noteOn(); break;
+        case 1: env2.noteOn(); break;
+        case 2: env3.noteOn(); break;
+        case 3: env4.noteOn(); break;
+        case 4: env5.noteOn(); break;
+        case 5: env6.noteOn(); break;
+        case 6: env7.noteOn(); break;
+        case 7: env8.noteOn(); break;
+    }
+}
+
+
+// =====================================
+// Real-time Pitch Modulation
+// =====================================
+
+void PiezoSoundEngine::update() {
+
+    updateBass();
+
+    unsigned long now = millis();
+
+    for (int i = 0; i < NUM_SENSORS; i++) {
+
+        if (!pitchActive[i]) continue;
+
+        float elapsed =
+            (float)(now - triggerTime[i]);
+
+        float t = elapsed / PITCH_SWEEP_MS;
+
+        if (t >= 1.0f) {
+
+            setOscillator(
+                i,
+                frequencies[i],
+                NOTE_AMPLITUDE
+            );
+
+            pitchActive[i] = false;
+
+            continue;
+        }
+
+        float modulation =
+            1.0f + pitchDepth * (1.0f - t);
+
+        float currentFreq =
+            startFreq[i] * modulation;
+
+        setOscillator(
+            i,
+            currentFreq,
+            NOTE_AMPLITUDE
+        );
+    }
+}
+
+
+// =====================================
+// Global Reverb Control
+// =====================================
+
+void PiezoSoundEngine::setReverb(
+    float roomSize,
+    float damping) {
+
+    roomSize = constrain(roomSize, 0.0f, 1.0f);
+    damping = constrain(damping, 0.0f, 1.0f);
+
+    // Speaker 1
+
+    reverb.roomsize(roomSize);
+    reverb.damping(damping);
+
+    // Speaker 2
+
+    reverb2.roomsize(roomSize);
+    reverb2.damping(damping);
+}
+
+
+// =====================================
+// Global Filter Control
+// =====================================
+
+void PiezoSoundEngine::setFilter(
+    float cutoff,
+    float resonance) {
+
+    cutoff = constrain(cutoff, 100.0f, 15000.0f);
+    resonance = constrain(resonance, 0.5f, 5.0f);
+
+    // Speaker 1
+
+    filter.setLowpass(0, cutoff, resonance);
+
+    // Speaker 2
+
+    filter2.setLowpass(0, cutoff, resonance);
+}
+
+
+// =====================================
+// Pitch Modulation Control
+// =====================================
+
+void PiezoSoundEngine::setModulation(
+    float depth) {
+
+    pitchDepth =
+        constrain(depth, 0.0f, 0.8f);
+}
+
+
+// =====================================
+// Global Master Volume
+// =====================================
+
+void PiezoSoundEngine::setMasterVolume(
+    float volume) {
+
+    masterVolume =
+        constrain(volume, 0.0f, 1.0f);
+
+    // Speaker 1
+
+    finalMixer.gain(
+        0, DRY_GAIN * masterVolume
+    );
+
+    finalMixer.gain(
+        1, WET_GAIN * masterVolume
+    );
+
+    // Speaker 2
+
+    finalMixer2.gain(
+        0, DRY_GAIN * masterVolume
+    );
+
+    finalMixer2.gain(
+        1, WET_GAIN * masterVolume
+    );
+}
+
+void PiezoSoundEngine::setTemperature(
+    float temperature) {
+
+    if (!isfinite(temperature)) return;
+
+    temperatureC = constrain(
+        temperature,
+        0.0f,
+        40.0f
+    );
+    temperatureAvailable = true;
+}
+float PiezoSoundEngine::getBassFrequency() {
+
+    if (temperatureC < 8.0f) {
+        return 110.00f;      // A2
+    }
+
+    if (temperatureC < 16.0f) {
+        return 138.59f;      // C#3
+    }
+
+    if (temperatureC < 24.0f) {
+        return 164.81f;      // E3
+    }
+
+    if (temperatureC < 32.0f) {
+        return 220.00f;      // A3
+    }
+
+    return 277.18f;          // C#4
+}
+
+void PiezoSoundEngine::triggerBass() {
+
+    float frequency = getBassFrequency();
+
+    // Slight variation in amplitude
+    // Makes the bass sound less mechanical
+
+    float amplitudeVariation =
+        random(75, 101) / 100.0f;
+
+    bassOsc.frequency(frequency);
+
+    bassOsc.amplitude(
+        BASS_AMPLITUDE * amplitudeVariation
+    );
+
+    bassEnv.noteOn();
+}
+
+void PiezoSoundEngine::updateBass() {
+
+    if (!temperatureAvailable) {
+        return;
+    }
+
+    unsigned long now = millis();
+
+    if (now - lastBassTime < bassInterval) {
+        return;
+    }
+
+    lastBassTime = now;
+
+    // Higher temperature = shorter interval
+
+    float temperatureRatio =
+        temperatureC / 40.0f;
+
+    float baseInterval =
+        BASS_MAX_INTERVAL -
+        temperatureRatio *
+        (BASS_MAX_INTERVAL - BASS_MIN_INTERVAL);
+
+    // Random timing variation: +/- 25%
+
+    float timingVariation =
+        random(75, 126) / 100.0f;
+
+    bassInterval =
+        (unsigned long)(
+            baseInterval * timingVariation
+        );
+
+    // Occasionally skip a bass note
+    // Keeps the accompaniment subtle
+
+    if (random(0, 100) < 25) {
+        return;
+    }
+
+    triggerBass();
+}
+
+--- FILE: C:\Users\richa\Desktop\UNI\RISD\fall26\human_mind\rain_synthesizer\Sound_composer\sound.h ---
+
+
+#ifndef PIEZO_SOUND_ENGINE_H
+#define PIEZO_SOUND_ENGINE_H
+
+#include <Arduino.h>
+#include <Audio.h>
+
+class PiezoSoundEngine {
+
+public:
+
+    PiezoSoundEngine();
+
+    // Initialize audio system
+    void begin();
+
+    // Call when a digital Piezo sensor generates an impulse
+    // sensorIndex: 0 to 7
+    void trigger(uint8_t sensorIndex);
+
+    // Call continuously inside loop()
+    void update();
+
+    // Global sound controls
+    void setReverb(float roomSize,
+                   float damping);
+
+    void setFilter(float cutoff,
+                   float resonance);
+
+    void setModulation(float depth);
+
+    void setMasterVolume(float volume);
+    void setTemperature(float temperature);
+
+
+private:
+// Temperature-dependent bass
+
+float temperatureC = 0.0f;
+bool temperatureAvailable = false;
+
+unsigned long lastBassTime = 0;
+unsigned long bassInterval = 4000;
+
+void updateBass();
+void triggerBass();
+float getBassFrequency();
+
+    // =====================================
+// Oscillators
+// =====================================
+
+AudioSynthWaveform osc1;
+AudioSynthWaveform osc2;
+AudioSynthWaveform osc3;
+AudioSynthWaveform osc4;
+AudioSynthWaveform osc5;
+AudioSynthWaveform osc6;
+AudioSynthWaveform osc7;
+AudioSynthWaveform osc8;
+
+AudioSynthWaveform bassOsc;
+// =====================================
+// Envelopes
+// =====================================
+
+AudioEffectEnvelope env1;
+AudioEffectEnvelope env2;
+AudioEffectEnvelope env3;
+AudioEffectEnvelope env4;
+AudioEffectEnvelope env5;
+AudioEffectEnvelope env6;
+AudioEffectEnvelope env7;
+AudioEffectEnvelope env8;
+
+AudioEffectEnvelope bassEnv;
+
+// =====================================
+// Primary Mixers
+// =====================================
+
+AudioMixer4 mixerA;
+AudioMixer4 mixerB;
+
+// =====================================
+// Spatial Mixers
+// =====================================
+
+AudioMixer4 leftMixer;
+AudioMixer4 rightMixer;
+
+// =====================================
+// Independent Filters
+// =====================================
+
+AudioFilterBiquad filter;
+AudioFilterBiquad filter2;
+
+// =====================================
+// Independent Reverb
+// =====================================
+
+AudioEffectFreeverb reverb;
+AudioEffectFreeverb reverb2;
+
+// =====================================
+// Final Output Mixers
+// =====================================
+
+AudioMixer4 finalMixer;
+AudioMixer4 finalMixer2;
+
+// =====================================
+// Independent I2S Outputs
+// =====================================
+
+AudioOutputI2S output;
+AudioOutputI2S2 output2;
+
+// =====================================
+// Audio Connections
+// =====================================
+
+AudioConnection patch1;
+AudioConnection patch2;
+AudioConnection patch3;
+AudioConnection patch4;
+AudioConnection patch5;
+AudioConnection patch6;
+AudioConnection patch7;
+AudioConnection patch8;
+AudioConnection patch9;
+AudioConnection patch10;
+AudioConnection patch11;
+AudioConnection patch12;
+AudioConnection patch13;
+AudioConnection patch14;
+AudioConnection patch15;
+AudioConnection patch16;
+AudioConnection patch17;
+AudioConnection patch18;
+AudioConnection patch19;
+AudioConnection patch20;
+AudioConnection patch21;
+AudioConnection patch22;
+AudioConnection patch23;
+AudioConnection patch24;
+AudioConnection patch25;
+AudioConnection patch26;
+AudioConnection patch27;
+AudioConnection patch28;
+AudioConnection patch29;
+AudioConnection patch30;
+AudioConnection patch31;
+AudioConnection patch32;
+AudioConnection patch33;
+AudioConnection patch34;
+AudioConnection patch35;
+AudioConnection patch36;
+AudioConnection patch37;
+    // Voice parameters
+    static const uint8_t NUM_SENSORS = 8;
+
+    float frequencies[NUM_SENSORS] = {
+       110.00,  // A2
+    164.81,  // E3
+    220.00,  // A3
+    277.18,  // C#4
+    329.63,  // E4
+    440.00,  // A4
+    554.37,  // C#5
+    659.25   // E5
+    };
+
+    float pitchDepth = 0.25f;
+
+    float masterVolume = 0.95f;
+
+    // Pitch modulation state
+    float startFreq[NUM_SENSORS];
+    unsigned long triggerTime[NUM_SENSORS];
+
+    bool pitchActive[NUM_SENSORS];
+
+    // Internal helpers
+    void configureEnvelope(AudioEffectEnvelope &env);
+
+    void setOscillator(uint8_t index,
+                       float frequency,
+                       float amplitude);
+
+    void retriggerEnvelope(uint8_t index);
+
+};
+
+#endif
+
+
+--- FILE: C:\Users\richa\Desktop\UNI\RISD\fall26\human_mind\rain_synthesizer\synthetic_data\main.cpp ---
+
+
+#include "SyntheticSensors.h"
+#include "SensorCsvWriter.h"
+#include <iostream>
+#include <exception>
+
+/**
+ * cd into folder
+ * Run in powershell:
+ * "g++ -std=c++17 -O2 main.cpp SyntheticSensors.cpp SensorCsvWriter.cpp -o sensor_gen.exe"
+ *
+ * ".\sensor_gen.exe"
+ *
+ * use
+ * double v = sensor.next();
+ *
+ * for (int...) {
+ *      auto s = stream.next();
+ * }
+ *
+ */
+
+int main()
+{
+    try
+    {
+        const double fs = 100.0;
+
+        RainConfig rain;
+        rain.intensity = 0.25;
+
+        SensorStream stream(fs, rain);
+
+        // ---- 1) prove the generator works, even before we touch files ----
+        std::cout << "First 5 generated samples:\n";
+        for (int i = 0; i < 5; ++i)
+        {
+            SensorSample s = stream.next();
+            std::cout << "  t=" << s.t
+                      << "  piezo=" << s.piezo
+                      << "  T=" << s.temperature
+                      << "  H=" << s.humidity
+                      << "  L=" << s.light << "\n";
+        }
+
+        // ---- 2) now write a file ----------------------------------------
+        SensorCsvWriter writer("sensor_data.csv");
+
+        const std::size_t blockSize = 1000;
+        const int numBlocks = 6;
+
+        for (int b = 0; b < numBlocks; ++b)
+        {
+            writeNextBlock(stream, writer, blockSize);
+            if (b == 2)
+            {
+                stream.piezo().setIntensity(0.9);
+                std::cout << "[sim] rain intensity -> 0.9\n";
+            }
+            std::cout << "Wrote block " << (b + 1) << "/" << numBlocks << "\n";
+        }
+
+        writer.flush();
+        std::cout << "Done -> sensor_data.csv\n";
+        return 0;
+    }
+    catch (const std::exception &e)
+    {
+        std::cerr << "ERROR: " << e.what() << "\n";
+        return 1;
+    }
+}
+
+--- FILE: C:\Users\richa\Desktop\UNI\RISD\fall26\human_mind\rain_synthesizer\synthetic_data\SensorCsvWriter.cpp ---
+
+#include "SensorCsvWriter.h"
+#include <iomanip>
+#include <stdexcept>
+
+SensorCsvWriter::SensorCsvWriter(const std::string &path)
+    : file_(path)
+{
+    if (!file_.is_open())
+        throw std::runtime_error("Cannot open CSV file: " + path);
+
+    file_ << std::fixed << std::setprecision(6);
+}
+
+void SensorCsvWriter::writeHeaderIfNeeded()
+{
+    if (headerWritten_)
+        return;
+    file_ << "t,piezo,temperature,humidity,light\n";
+    headerWritten_ = true;
+}
+
+void SensorCsvWriter::writeSample(const SensorSample &s)
+{
+    writeHeaderIfNeeded();
+    file_ << s.t << ','
+          << s.piezo << ','
+          << s.temperature << ','
+          << s.humidity << ','
+          << s.light << '\n';
+}
+
+void SensorCsvWriter::writeBlock(const std::vector<SensorSample> &samples)
+{
+    for (const auto &s : samples)
+        writeSample(s);
+}
+
+void writeNextBlock(SensorStream &stream, SensorCsvWriter &writer, std::size_t n)
+{
+    std::vector<SensorSample> block;
+    block.reserve(n);
+    for (std::size_t i = 0; i < n; ++i)
+        block.push_back(stream.next());
+    writer.writeBlock(block);
+}
+
+--- FILE: C:\Users\richa\Desktop\UNI\RISD\fall26\human_mind\rain_synthesizer\synthetic_data\SensorCsvWriter.h ---
+
+#pragma once
+#include "SyntheticSensors.h"
+#include <cstddef>
+#include <fstream>
+#include <string>
+#include <vector>
+
+// Writes SensorSample records to a CSV. Creates/appends to the file.
+class SensorCsvWriter
+{
+public:
+    explicit SensorCsvWriter(const std::string &path);
+
+    void writeSample(const SensorSample &s);
+    void writeBlock(const std::vector<SensorSample> &samples);
+    void flush() { file_.flush(); }
+
+private:
+    void writeHeaderIfNeeded();
+
+    std::ofstream file_;
+    bool headerWritten_ = false;
+};
+
+// Convenience helper: pull `n` new samples from a stream and write them.
+void writeNextBlock(SensorStream &stream, SensorCsvWriter &writer, std::size_t n);
+
+--- FILE: C:\Users\richa\Desktop\UNI\RISD\fall26\human_mind\rain_synthesizer\synthetic_data\SyntheticSensors.cpp ---
+
+#include "SyntheticSensors.h"
+#include <algorithm>
+#include <cmath>
+
+// -------------------------------------------------------------------------
+// Piezo rain sensor
+// -------------------------------------------------------------------------
+PiezoRainSensor::PiezoRainSensor(double sampleRateHz, RainConfig cfg, uint32_t seed)
+    : dt_(1.0 / sampleRateHz),
+      cfg_(cfg),
+      rng_(seed),
+      ampDist_(1.0 / std::max(1e-9, cfg.dropMeanAmplitude)),
+      noiseDist_(0.0, std::max(1e-9, cfg.baselineNoise))
+{
+    decayFactor_ = std::exp(-dt_ / std::max(1e-9, cfg_.decayTauSeconds));
+}
+
+double PiezoRainSensor::next()
+{
+    // 1) decay existing energy
+    value_ *= decayFactor_;
+
+    // 2) Poisson arrival of new raindrops during this sample
+    const double rate = cfg_.maxDropsPerSecond * cfg_.intensity;
+    const double lambda = rate * dt_;
+    if (lambda > 0.0)
+    {
+        std::poisson_distribution<int> drops(lambda);
+        const int k = drops(rng_);
+        for (int i = 0; i < k; ++i)
+            value_ += ampDist_(rng_);
+    }
+
+    // 3) baseline noise
+    value_ += noiseDist_(rng_);
+
+    return std::clamp(value_, 0.0, 1.0);
+}
+
+void PiezoRainSensor::setIntensity(double i)
+{
+    cfg_.intensity = std::clamp(i, 0.0, 1.0);
+}
+
+// -------------------------------------------------------------------------
+// Temperature sensor
+// -------------------------------------------------------------------------
+TemperatureSensor::TemperatureSensor(double sampleRateHz, TempConfig cfg, uint32_t seed)
+    : dt_(1.0 / sampleRateHz),
+      t_(cfg.startHour * 3600.0),
+      cfg_(cfg),
+      rng_(seed),
+      noiseDist_(0.0, std::max(1e-9, cfg.noiseSigma)),
+      arDist_(0.0, std::max(1e-9, cfg.arSigma))
+{
+}
+
+double TemperatureSensor::next()
+{
+    t_ += dt_;
+    // Diurnal cycle: peaks ~15:00, troughs ~03:00.
+    const double dayFrac = std::fmod(t_ / 86400.0, 1.0);
+    const double daily = cfg_.dailyAmplitude * std::sin(2.0 * PI * (dayFrac - 0.375));
+    // Slow AR(1) drift + white noise
+    ar_ = cfg_.arPhi * ar_ + arDist_(rng_);
+    return cfg_.baselineCelsius + daily + ar_ + noiseDist_(rng_);
+}
+
+// -------------------------------------------------------------------------
+// Humidity sensor
+// -------------------------------------------------------------------------
+HumiditySensor::HumiditySensor(double sampleRateHz, HumidityConfig cfg, uint32_t seed)
+    : dt_(1.0 / sampleRateHz),
+      cfg_(cfg),
+      rng_(seed),
+      noiseDist_(0.0, std::max(1e-9, cfg.noiseSigma)),
+      arDist_(0.0, std::max(1e-9, cfg.arSigma))
+{
+}
+
+double HumiditySensor::next()
+{
+    t_ += dt_;
+    // Anti-correlated with temperature (peaks before dawn)
+    const double dayFrac = std::fmod(t_ / 86400.0, 1.0);
+    const double daily = -cfg_.dailyAmplitude * std::sin(2.0 * PI * (dayFrac - 0.375));
+    ar_ = cfg_.arPhi * ar_ + arDist_(rng_);
+    return std::clamp(cfg_.baselinePct + daily + ar_ + noiseDist_(rng_), 0.0, 100.0);
+}
+
+// -------------------------------------------------------------------------
+// Light sensor
+// -------------------------------------------------------------------------
+LightSensor::LightSensor(double sampleRateHz, LightConfig cfg, uint32_t seed)
+    : dt_(1.0 / sampleRateHz),
+      cfg_(cfg),
+      rng_(seed),
+      noiseDist_(0.0, std::max(1e-9, cfg.noiseSigma)),
+      cloudDist_(0.0, std::max(1e-9, cfg.cloudSigma))
+{
+}
+
+double LightSensor::next()
+{
+    t_ += dt_;
+    const double hour = std::fmod(t_ / 3600.0, 24.0);
+
+    // Half-sine daylight curve, zero outside the daylight window
+    double base = 0.0;
+    if (hour > cfg_.daylightStartHour && hour < cfg_.daylightEndHour)
+    {
+        const double frac = (hour - cfg_.daylightStartHour) /
+                            (cfg_.daylightEndHour - cfg_.daylightStartHour);
+        base = std::sin(PI * frac);
+    }
+
+    // Slowly drifting cloud cover
+    cloud_ = cfg_.cloudPhi * cloud_ + cloudDist_(rng_);
+    const double attenuation = std::clamp(cfg_.cloudiness + cloud_, 0.0, 1.0);
+
+    const double v = base * (1.0 - attenuation) + noiseDist_(rng_);
+    return std::clamp(v, 0.0, 1.0);
+}
+
+// -------------------------------------------------------------------------
+// SensorStream
+// -------------------------------------------------------------------------
+SensorStream::SensorStream(double sampleRateHz,
+                           RainConfig rain, TempConfig temp,
+                           HumidityConfig hum, LightConfig light,
+                           uint32_t seed)
+    : sampleRate_(sampleRateHz),
+      dt_(1.0 / sampleRateHz),
+      piezo_(sampleRateHz, rain, seed ^ 0xA5A5A5A5u),
+      temp_(sampleRateHz, temp, seed ^ 0x5A5A5A5Au),
+      hum_(sampleRateHz, hum, seed ^ 0x12345678u),
+      light_(sampleRateHz, light, seed ^ 0x9ABCDEF0u)
+{
+}
+
+SensorSample SensorStream::next()
+{
+    SensorSample s;
+    s.t = t_;
+    s.piezo = piezo_.next();
+    s.temperature = temp_.next();
+    s.humidity = hum_.next();
+    s.light = light_.next();
+    t_ += dt_;
+    return s;
+}
+
+--- FILE: C:\Users\richa\Desktop\UNI\RISD\fall26\human_mind\rain_synthesizer\synthetic_data\SyntheticSensors.h ---
+
+#pragma once
+#include <cstdint>
+#include <random>
+
+constexpr double PI = 3.14159265358979323846;
+
+// Portable clamp â€” works on C++11 and up (std::clamp needs C++17).
+template <typename T>
+inline T clamp_value(T v, T lo, T hi)
+{
+    return v < lo ? lo : (v > hi ? hi : v);
+}
+
+struct RainConfig
+{
+    double intensity = 0.30;
+    double dropMeanAmplitude = 0.20;
+    double decayTauSeconds = 0.25;
+    double baselineNoise = 0.005;
+    double maxDropsPerSecond = 60.0;
+};
+
+class PiezoRainSensor
+{
+public:
+    PiezoRainSensor(double sampleRateHz, RainConfig cfg = {}, uint32_t seed = 1234);
+    double next();
+    void setIntensity(double i);
+
+private:
+    double dt_;
+    RainConfig cfg_;
+    std::mt19937 rng_;
+    std::exponential_distribution<double> ampDist_;
+    std::normal_distribution<double> noiseDist_;
+    double value_ = 0.0;
+    double decayFactor_ = 0.0;
+};
+
+struct TempConfig
+{
+    double baselineCelsius = 20.0;
+    double dailyAmplitude = 6.0;
+    double noiseSigma = 0.05;
+    double arPhi = 0.9995;
+    double arSigma = 0.02;
+    double startHour = 0.0;
+};
+
+class TemperatureSensor
+{
+public:
+    TemperatureSensor(double sampleRateHz, TempConfig cfg = {}, uint32_t seed = 42);
+    double next();
+
+private:
+    double dt_, t_ = 0.0;
+    TempConfig cfg_;
+    std::mt19937 rng_;
+    std::normal_distribution<double> noiseDist_, arDist_;
+    double ar_ = 0.0;
+};
+
+struct HumidityConfig
+{
+    double baselinePct = 55.0;
+    double dailyAmplitude = 15.0;
+    double noiseSigma = 0.3;
+    double arPhi = 0.9999;
+    double arSigma = 0.1;
+};
+
+class HumiditySensor
+{
+public:
+    HumiditySensor(double sampleRateHz, HumidityConfig cfg = {}, uint32_t seed = 7);
+    double next();
+
+private:
+    double dt_, t_ = 0.0;
+    HumidityConfig cfg_;
+    std::mt19937 rng_;
+    std::normal_distribution<double> noiseDist_, arDist_;
+    double ar_ = 0.0;
+};
+
+struct LightConfig
+{
+    double cloudiness = 0.30;
+    double noiseSigma = 0.010;
+    double cloudPhi = 0.9999;
+    double cloudSigma = 0.002;
+    double daylightStartHour = 6.0;
+    double daylightEndHour = 18.0;
+};
+
+class LightSensor
+{
+public:
+    LightSensor(double sampleRateHz, LightConfig cfg = {}, uint32_t seed = 99);
+    double next();
+
+private:
+    double dt_, t_ = 0.0;
+    LightConfig cfg_;
+    std::mt19937 rng_;
+    std::normal_distribution<double> noiseDist_, cloudDist_;
+    double cloud_ = 0.0;
+};
+
+struct SensorSample
+{
+    double t;
+    double piezo;
+    double temperature;
+    double humidity;
+    double light;
+};
+
+class SensorStream
+{
+public:
+    SensorStream(double sampleRateHz,
+                 RainConfig rain = {},
+                 TempConfig temp = {},
+                 HumidityConfig hum = {},
+                 LightConfig light = {},
+                 uint32_t seed = 2024);
+
+    SensorSample next();
+    double sampleRate() const { return sampleRate_; }
+
+    PiezoRainSensor &piezo() { return piezo_; }
+    TemperatureSensor &temperature() { return temp_; }
+    HumiditySensor &humidity() { return hum_; }
+    LightSensor &light() { return light_; }
+
+private:
+    double sampleRate_, dt_, t_ = 0.0;
+    PiezoRainSensor piezo_;
+    TemperatureSensor temp_;
+    HumiditySensor hum_;
+    LightSensor light_;
+};
+
+--- FILE: C:\Users\richa\Desktop\UNI\RISD\fall26\human_mind\rain_synthesizer\main_sound.cpp ---
+
+#include <Arduino.h>
+#include <Adafruit_SHT31.h>
+#include <Adafruit_VEML7700.h>
+#include <Wire.h>
+#include <math.h>
+
+#include "Sound_composer/sound.h"
+
+namespace {
+constexpr uint8_t PIEZO_PINS[] = {14, 15, 16, 17, 22, 23};
+constexpr uint8_t PIEZO_COUNT =
+    sizeof(PIEZO_PINS) / sizeof(PIEZO_PINS[0]);
+// Sound channels 1 and 5 are kept in the engine but currently unused.
+constexpr uint8_t SOUND_CHANNELS[] = {1, 2, 3, 5, 6, 7};
+constexpr uint32_t PIEZO_RETRIGGER_MS = 100;
+constexpr uint32_t ENVIRONMENT_INTERVAL_MS = 1000;
+
+PiezoSoundEngine soundEngine;
+Adafruit_SHT31 temperatureSensor;
+Adafruit_VEML7700 lightSensor;
+
+bool temperatureSensorReady = false;
+bool lightSensorReady = false;
+bool previousPiezoState[PIEZO_COUNT] = {};
+uint32_t lastPiezoTrigger[PIEZO_COUNT] = {};
+uint32_t lastEnvironmentRead = 0;
+
+float temperatureC = NAN;
+float humidityPercent = NAN;
+float lightLux = NAN;
+
+void readEnvironment() {
+    if (temperatureSensorReady) {
+        const float measuredTemperature = temperatureSensor.readTemperature();
+        const float measuredHumidity = temperatureSensor.readHumidity();
+
+        if (isfinite(measuredTemperature)) {
+            temperatureC = measuredTemperature;
+            soundEngine.setTemperature(temperatureC);
+        }
+        if (isfinite(measuredHumidity)) {
+            humidityPercent = measuredHumidity;
+        }
+    }
+
+    if (lightSensorReady) {
+        const float measuredLux = lightSensor.readLux();
+        if (isfinite(measuredLux)) {
+            lightLux = measuredLux;
+        }
+    }
+}
+
+void printReading(const __FlashStringHelper *label, float value, uint8_t decimals) {
+    Serial.print(label);
+    if (isfinite(value)) {
+        Serial.print(value, decimals);
+    } else {
+        Serial.print(F("N/A"));
+    }
+}
+
+void pollPiezoInputs(uint32_t now) {
+    for (uint8_t index = 0; index < PIEZO_COUNT; ++index) {
+        const bool currentState = digitalRead(PIEZO_PINS[index]) == HIGH;
+        const bool risingEdge = currentState && !previousPiezoState[index];
+        previousPiezoState[index] = currentState;
+
+        if (risingEdge &&
+            now - lastPiezoTrigger[index] >= PIEZO_RETRIGGER_MS) {
+            lastPiezoTrigger[index] = now;
+            const uint8_t soundChannel = SOUND_CHANNELS[index];
+            soundEngine.trigger(soundChannel);
+            Serial.print(F("Piezo pin "));
+            Serial.print(PIEZO_PINS[index]);
+            Serial.print(F(" -> sound channel "));
+            Serial.println(soundChannel + 1);
+        }
+    }
+}
+}
+
+void setup() {
+    Serial.begin(115200);
+
+    for (uint8_t index = 0; index < PIEZO_COUNT; ++index) {
+        pinMode(PIEZO_PINS[index], INPUT);
+        lastPiezoTrigger[index] = millis() - PIEZO_RETRIGGER_MS;
+    }
+
+    Wire.begin();
+    Wire.setClock(100000);
+    temperatureSensorReady = temperatureSensor.begin(0x44);
+    lightSensorReady = lightSensor.begin();
+
+    if (lightSensorReady) {
+        lightSensor.setGain(VEML7700_GAIN_1);
+        lightSensor.setIntegrationTime(VEML7700_IT_25MS);
+    }
+
+    Serial.println(temperatureSensorReady ? F("SHT31 OK") : F("SHT31 NOT FOUND"));
+    Serial.println(lightSensorReady ? F("VEML7700 OK") : F("VEML7700 NOT FOUND"));
+
+    soundEngine.begin();
+    readEnvironment();
+    lastEnvironmentRead = millis();
+}
+
+void loop() {
+    const uint32_t now = millis();
+    pollPiezoInputs(now);
+
+    if (now - lastEnvironmentRead >= ENVIRONMENT_INTERVAL_MS) {
+        readEnvironment();
+        lastEnvironmentRead = now;
+
+        printReading(F("Temp:"), temperatureC, 2);
+        Serial.print(F(",Hum:"));
+        if (isfinite(humidityPercent)) {
+            Serial.print(humidityPercent, 2);
+        } else {
+            Serial.print(F("N/A"));
+        }
+        Serial.print(F(",Lux:"));
+        if (isfinite(lightLux)) {
+            Serial.println(lightLux, 1);
+        } else {
+            Serial.println(F("N/A"));
+        }
+    }
+
+    soundEngine.update();
+}
+
+
+--- FILE: C:\Users\richa\Desktop\UNI\RISD\fall26\human_mind\rain_synthesizer\platformio.ini ---
+
+[platformio]
+src_dir = .
+
+[env:teensy41]
+platform = teensy
+board = teensy41
+framework = arduino
+
+build_src_filter = +<main_sound.cpp> +<Sound_composer/sound.cpp>
+
+lib_deps =
+    adafruit/Adafruit SHT31 Library@^2.2.0
+    adafruit/Adafruit VEML7700 Library@^1.0.0
+
+monitor_speed = 115200

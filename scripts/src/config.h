@@ -14,10 +14,10 @@ namespace Config
     constexpr bool PIEZO_MODE_ANALOG = true;
 
     // Analog piezo detection tuning (12-bit ADC: 0..4095, resting VBIAS ~ 2048)
-    constexpr int16_t PIEZO_TRIGGER_DELTA = 45;   // Deviation from baseline (~36 mV) to detect light drops
+    constexpr int16_t PIEZO_TRIGGER_DELTA = 150;  // Deviation from baseline (~36 mV) to detect light drops
     constexpr int16_t PIEZO_MAX_DELTA = 500;      // Deviation mapped to full velocity (1.0)
     constexpr uint32_t PIEZO_PEAK_WINDOW_MS = 4;  // Window to capture peak velocity & resolve rib crosstalk
-    constexpr uint32_t PIEZO_RETRIGGER_MS = 90;   // Per-sector lockout to prevent double triggers
+    constexpr uint32_t PIEZO_RETRIGGER_MS = 150;  // Per-sector lockout to prevent double triggers
     constexpr bool SUPPRESS_RIB_CROSSTALK = true; // Only fire strongest sector if multiple trigger within 4 ms
 
     // Environmental sensor polling
